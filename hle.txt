@@ -1,0 +1,157 @@
+# functions of the game replaced by the runtime's own (H_name in runtime/)
+scePrintf
+sceTtyInit
+sceResetttyinit
+sceFsInit
+sceFsReset
+sceOpen
+sceClose
+sceSifInitRpc
+sceSifExitRpc
+sceSifInitCmd
+sceSifBindRpc
+sceSifCallRpc
+sceSifCheckStatRpc
+sceSifRebootIop
+sceSifResetIop
+sceSifSyncIop
+sceSifIsAliveIop
+sceSifInitIopHeap
+sceSifAllocIopHeap
+sceSifAllocSysMemory
+sceSifFreeIopHeap
+sceSifFreeSysMemory
+sceSifLoadFileReset
+sceSifLoadModule
+sceSifLoadStartModule
+sceSifLoadModuleBuffer
+sceSifLoadStartModuleBuffer
+sceSifAddCmdHandler
+sceSifSetCmdBuffer
+sceSifSendCmd
+sceSifRegisterRpc
+sceSifSetRpcQueue
+sceSifRpcLoop
+sceSifGetOtherData
+sceCdInit
+sceCdInitEeCB
+sceCdMmode
+sceCdDiskReady
+sceCdNcmdDiskReady
+sceCdSearchFile
+sceCdRead
+sceCdSync
+sceCdSyncS
+sceCdGetError
+sceCdBreak
+sceCdCallback
+sceCdPOffCallback
+scePadInit
+scePadEnd
+scePadPortOpen
+scePadPortClose
+scePadRead
+scePadGetState
+scePadGetReqState
+scePadInfoAct
+scePadInfoMode
+scePadInfoComb
+scePadSetMainMode
+scePadSetActAlign
+scePadSetActDirect
+scePadInfoPressMode
+scePadEnterPressMode
+scePadGetButtonMask
+scePadSetButtonInfo
+scePadGetModVersion
+sceMcInit
+sceMcEnd
+sceMcSync
+sceMcGetInfo
+sceMcGetDir
+sceMcOpen
+sceMcClose
+sceMcRead
+sceMcWrite
+sceMcMkdir
+sceMcChdir
+sceMcDelete
+sceMcFormat
+sceMcGetEntSpace
+sceGsSyncV
+sceGsSyncPath
+sceGsResetPath
+sceDmaSync
+sceIpuSync
+sceIpuInit
+sceVpu0Reset
+sceSdRemoteInit
+sceSdRemote
+sceSdCallBack
+sceSdTransToIOP
+_InitTLB
+InitTLB32MB
+InitTLB
+InitExecPS2
+InitTLBFunctions
+InitAlarm
+InitThread
+iWakeupThread
+iRotateThreadReadyQueue
+iSuspendThread
+InitSystemCallTableAddress
+ADXRNA_Init
+HySfdPlayerInitSystem
+createHandle__11HyAdxPlayerFiii
+playStartFname__11HyAdxPlayerFPCc
+setOutVolume__11HyAdxPlayerFi
+playStop__11HyAdxPlayerFv
+decode__11HyAdxPlayerFv
+getErrorCode__11HyAdxPlayerFv
+getStatus__11HyAdxPlayerFv
+_destroyHandleAndWork__11HyAdxPlayerFv
+IzSoundCheckCompleteTransfer__Fv
+IzSoundSysServer__Fv
+# movies (host/mov.c): our player behind HySfdPlayer; the movie task runs as the game (O_), or the old skip with NOMOVIE
+Main__9movieTaskFv wrap
+createHandle__11HySfdPlayerFiiii
+destroyHandle__11HySfdPlayerFv
+playStartFname__11HySfdPlayerFPCc
+decode__11HySfdPlayerFv
+getStatus__11HySfdPlayerFv
+setOutVolume__11HySfdPlayerFi
+getOutVolume__11HySfdPlayerFv
+setSoundChannel__11HySfdPlayerFUc
+mwPlyStartFnameLp
+mwPlySfdStop
+mwPlyGetPlyInf
+mwPlySetLimitTime
+AdjustDisplayGameAspect__FP8HyScreen
+# widescreen HUD (host.c hud_*): HUD Draw functions mark which piece draws; the 2D vertex copies narrow its X
+Draw__14DrawPlayerInfoFv wrap
+Draw__10DrawHPInfoFv wrap
+Draw__12DrawTateInfoFv wrap
+Draw__13DrawKunaiInfoFv wrap
+Draw__13DrawSLASHInfoFv wrap
+Draw__12DrawMakimonoFv wrap
+Draw__13DrawOboroCoinFv wrap
+Draw__9DrawGaugeFv wrap
+Draw__13DrawBossGaugeFv wrap
+Draw__12DrawDecGaugeFv wrap
+DrawBossGauge02__FP6MlTaski wrap
+Draw__7DrainHPFv wrap
+Draw__12VanishEffectFv wrap
+Draw__13VanishEffectsFv wrap
+KfpSetHyTextureVertex wrap
+KfpSetHyPolygonVertex wrap
+Draw__14CPlayerMufflerFv wrap
+TransferBank__11IzSoundBankFUiUiiUii wrap
+# sound effects: every message to the IOP sound driver passes here (host/snd.c)
+SetQueue__19IzSoundCommandQueueFUiUsPUc wrap
+__ct__9StageMainFP6MlTaskssssPUs wrap
+KfCheckViewVolume wrap
+KfCopyMatrix wrap
+IzMemCopy wrap
+KfTRS2Matrix wrap
+KfGetPosture wrap
+Damage__7CPlayerFP7IzPointP10SPowerData wrap
