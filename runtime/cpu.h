@@ -18,7 +18,7 @@ typedef void (*GuestFn)(CPU *restrict, u8 *restrict);
 typedef struct { u32 a; GuestFn f; const char *name; } FnEnt;
 extern const FnEnt g_fn[]; extern const int g_nfn;
 extern u32 g_gp;
-#define GP ((u64)g_gp)
+#define GP ((u64)0x489d70u)      /* = g_gp, which never changes: a constant, so GP-relative addresses fold and lose their range check */
 #ifdef PROF                 /* sampling profile: which guest function runs now; another core reads it */
 extern volatile int g_cur;
 #define ENTER(n) int _sv = g_cur; g_cur = (n)
@@ -46,6 +46,19 @@ extern int g_tick; void guest_tick(CPU *c);
 LDX(LB, s8, s8, 1) LDX(LH, s16, s16, 2) LDX(LW, s32, s32, 4) LDX(LBU, u8, u8, 1) LDX(LHU, u16, u16, 2) LDX(LWU, u32, u64, 4) LDX(LD, u64, u64, 8)
 #define STX(N, T, n) I void N(u8 *m, u32 a, u64 v) { T t = (T)v; if (OK(a)) memcpy(m + a, &t, n); else io_write(a, v, n); }
 STX(SB, u8, 1) STX(SH, u16, 2) STX(SW, u32, 4) STX(SD, u64, 8)
+/* stack-relative (base register sp, recomp.py): the stacks are in main RAM, so no range check on the Vita; the PC checks it (sp_bad aborts) */
+#ifdef __arm__
+#define SPOK(a) ((void)0)
+#else
+void sp_bad(u32 a);
+#define SPOK(a) do { if (!OK(a)) sp_bad(a); } while (0)
+#endif
+#define LDXS(N, T, CT, n) I u64 N##S(u8 *m, u32 a) { SPOK(a); T v; memcpy(&v, m + a, n); return (u64)(s64)(CT)v; }
+LDXS(LB, s8, s8, 1) LDXS(LH, s16, s16, 2) LDXS(LW, s32, s32, 4) LDXS(LBU, u8, u8, 1) LDXS(LHU, u16, u16, 2) LDXS(LWU, u32, u64, 4) LDXS(LD, u64, u64, 8)
+#define STXS(N, T, n) I void N##S(u8 *m, u32 a, u64 v) { T t = (T)v; SPOK(a); memcpy(m + a, &t, n); }
+STXS(SB, u8, 1) STXS(SH, u16, 2) STXS(SW, u32, 4) STXS(SD, u64, 8)
+I float LFS(u8 *m, u32 a) { SPOK(a); float f; memcpy(&f, m + a, 4); return f; }
+I void SFS(u8 *m, u32 a, float f) { SPOK(a); memcpy(m + a, &f, 4); }
 I u32 F2U(float f) { u32 u; memcpy(&u, &f, 4); return u; }
 I float U2F(u32 u) { float f; memcpy(&f, &u, 4); return f; }
 #ifdef __ARM_NEON           /* straight between memory and the float registers: no trip through the core's */
@@ -114,7 +127,7 @@ I Q pmfhl(int k, u64 lo, u64 lo1, u64 hi, u64 hi1) {
     else { u64 a[4] = {lo, hi, lo1, hi1}; /* 3: LH */ EACH(4) { o.h[2*i] = (u16)a[i]; o.h[2*i+1] = (u16)(a[i] >> 32); } }
     return o; }
 /* VU0 in macro mode: x is bit 3 of the mask */
-#ifdef __ARM_NEON           /* by hand: GCC turns its own float vectors into scalar code unless told to be sloppy. NEON drops denormals, as the VU does. */
+#ifdef __ARM_NEON           /* NEON intrinsics: GCC turns its own float vectors into scalar code unless told to be sloppy. NEON drops denormals, as the VU does. */
 I Q q4(float32x4_t v) { Q q; q.v = v; return q; }
 I Q vadd(Q a, Q b) { return q4(vaddq_f32(a.v, b.v)); } I Q vsub(Q a, Q b) { return q4(vsubq_f32(a.v, b.v)); } I Q vmul(Q a, Q b) { return q4(vmulq_f32(a.v, b.v)); }
 I Q vmax(Q a, Q b) { return q4(vmaxq_f32(a.v, b.v)); } I Q vmin(Q a, Q b) { return q4(vminq_f32(a.v, b.v)); }

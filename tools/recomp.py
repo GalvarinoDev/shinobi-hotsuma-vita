@@ -1,6 +1,6 @@
 """R5900 -> C recompiler for Shinobi, for a 32-bit ARM target.   python3 -I recomp.py ELF OUTDIR
 
-The ELF keeps its symbols and relocations, so calls, function pointers and switch targets are known rather than guessed.
+The ELF keeps its symbols and relocations, so calls, function pointers and switch targets are known.
 Each guest function is one C function over C locals. Only what really crosses a call goes through the CPU struct: an
 interprocedural liveness pass finds which registers a callee reads (live-in) and may change (may-def). Callee-saved
 registers are private to the C function, so the compiler is free to keep them in ARM registers.
@@ -70,6 +70,7 @@ _hl = [l.split() for l in open(os.path.join(os.path.dirname(os.path.abspath(sys.
 HLE = {w[0] for w in _hl if w[1:] != ['wrap']}
 WRAP = {w[0] for w in _hl if w[1:] == ['wrap']}     # "name wrap": the game's body stays, as O_<addr>; calls go through H_<name>
 s16 = lambda i: (i & 0xffff) - ((i & 0x8000) << 1)
+SPS = lambda rs: 'S' if rs == 29 and not os.environ.get('NOSPS') else ''     # sp-relative: no range check (cpu.h LWS ...); NOSPS=1 = off
 
 class Ins:
     __slots__ = 'a i c rd wr kind tgt likely cond x wk'.split()
@@ -142,15 +143,15 @@ def dec(a):
     elif op in (12, 13, 14): w(rt, f'{r(rs)} {"&|^"[op-12]} 0x{i & 0xffff:x}u')
     elif op == 15: w(rt, se(f'0x{(i & 0xffff) << 16:x}u'))
     elif op in (32, 33, 35, 36, 37, 39, 55):
-        w(rt, {32: 'LB', 33: 'LH', 35: 'LW', 36: 'LBU', 37: 'LHU', 39: 'LWU', 55: 'LD'}[op]+f'(m, {ea()})')
-    elif op in (40, 41, 43, 63): n.c = {40: 'SB', 41: 'SH', 43: 'SW', 63: 'SD'}[op]+f'(m, {ea()}, {r(rt)});'
+        w(rt, {32: 'LB', 33: 'LH', 35: 'LW', 36: 'LBU', 37: 'LHU', 39: 'LWU', 55: 'LD'}[op]+SPS(rs)+f'(m, {ea()})')
+    elif op in (40, 41, 43, 63): n.c = {40: 'SB', 41: 'SH', 43: 'SW', 63: 'SD'}[op]+SPS(rs)+f'(m, {ea()}, {r(rt)});'
     elif op in (34, 38, 26, 27): w(rt, {34: 'LWL', 38: 'LWR', 26: 'LDL', 27: 'LDR'}[op]+f'(m, {ea()}, {r(rt)})')
     elif op in (42, 46, 44, 45): n.c = {42: 'SWL', 46: 'SWR', 44: 'SDL', 45: 'SDR'}[op]+f'(m, {ea()}, {r(rt)});'
     elif op == 30:
         if rt: e = ea(); wx(rt); n.c = f'{{ u32 ea = ({e}) & ~15u; r{rt} = LD(m, ea); x{rt} = LD(m, ea + 8); }}'
     elif op == 31: n.c = f'{{ u32 ea = ({ea()}) & ~15u; SD(m, ea, {r(rt)}); SD(m, ea + 8, {x(rt)}); }}'
-    elif op == 49: wf(rt, f'LF(m, {ea()})')
-    elif op == 57: n.c = f'SF(m, {ea()}, {f(rt)});'
+    elif op == 49: wf(rt, f'LF{SPS(rs)}(m, {ea()})')
+    elif op == 57: n.c = f'SF{SPS(rs)}(m, {ea()}, {f(rt)});'
     elif op == 54:
         if rt: n.c = f'LQV(m, {ea()}, &V[{rt}]);'
     elif op == 62: n.c = f'SQV(m, {ea()}, &V[{rt}]);'
@@ -192,6 +193,7 @@ def dec(a):
     if op == 0: n.wk = {0:'n',2:'n',3:'n',4:'n',6:'n',7:'n',10:(rs,rd),11:(rs,rd),12:'n',16:'h',18:'h',24:'n',25:'n',26:'n',27:'n',32:'n',33:'n',34:'n',35:'n',
         36:(rs,rt),37:(rs,rt),38:(rs,rt),39:(rs,rt),40:'n',42:'n',43:'n',44:(rs,rt),45:(rs,rt),46:(rs,rt),47:(rs,rt),63:'n'}.get(fn, 'n' if fn == 62 and sa else None)
     elif op in (8, 9, 10, 11, 15, 32, 33, 35, 36, 37): n.wk = 'n'
+    elif op == 12 and not os.environ.get('NOANDIN'): n.wk = 'n'      # andi: 0..0xffff whatever the source (ANDIN; NOANDIN=1 = off)
     elif op in (24, 25, 12, 13, 14): n.wk = (rs,)
     elif op == 34: n.wk = 'n'             # lwl sign-extends; a partial lwr keeps the old upper half, so it stays 64-bit
     elif op == 16 and rs == 0 or op == 17 and rs in (0, 2) or op == 18 and rs == 2: n.wk = 'n'
@@ -363,6 +365,8 @@ def effect(g, n):
     if n == 'i': return ABI_IN, set(ABI_OUT)
     t = G.get(n)
     return (t.livein, t.maydef) if t else (ABI_IN, set(ABI_OUT))
+NOTAILDEF = bool(os.environ.get('NOTAILDEF'))
+LIKELY = bool(os.environ.get('LIKELY'))      # LIKELY=1 (test, off): a branch-likely's delay slot kills only on the taken path. No gain on the Vita
 def live(g):
     N = len(g.ins); L = [frozenset()]*(N+3)      # live before instruction k
     exitl = frozenset(g.out & CROSS)
@@ -371,22 +375,85 @@ def live(g):
         for k in range(N-1, -1, -1):
             n = g.ins[k]; s = set()
             ctl = n.kind in ('b', 'j', 'jr', 'ret', 'bal', 'call', 'icall')
+            parts = []
             for t in g.succ[k]:
-                if t == 'ret': s |= exitl
-                elif t is None:
-                    s |= effect(g, n.tgt if n.kind in ('b', 'j') else 'i')[0] | exitl
-                elif t == 'end': s |= effect(g, g.end)[0] | exitl
-                else: s |= L[t]
+                if t == 'ret': parts.append(exitl)
+                elif t is None or t == 'end':      # a tail exit: what the callee may set comes from it (TAILDEF; NOTAILDEF=1 = off)
+                    rd, wr = effect(g, g.end if t == 'end' else n.tgt if n.kind in ('b', 'j') else 'i')
+                    parts.append(rd | (exitl - (frozenset() if NOTAILDEF else wr)))
+                else: parts.append(L[t])
+            s = set().union(*parts)
             if n.kind in ('call', 'icall'):
                 rd, wr = effect(g, n.tgt if n.kind == 'call' else 'i'); s = (s - wr) | rd
             if ctl and k+1 < N:
                 d = g.ins[k+1]
-                s = (s - d.wr) | d.rd if not n.likely else s | d.rd
+                if n.likely and LIKELY and n.kind == 'b' and len(parts) == 2: s = (parts[0] - d.wr) | d.rd | parts[1]    # the slot runs only when taken
+                else: s = (s - d.wr) | d.rd if not n.likely else s | d.rd
             if n.kind == 'sys': s |= {2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
             s = frozenset((s - n.wr) | n.rd)
             if s != L[k]: L[k] = s; change = True
         if not change: break
     return L
+# WEAK (NOWEAK=1 = off): an indirect call or a native is taken to read all eight argument registers, so a callee's leftover r5..r15
+# looked live after its call wherever an indirect call came later, and the callee wrote them back (~90 k stores a frame on lv8 a3).
+# live2 counts only real reads: calls, indirect calls and tail exits read nothing (they still kill what they may change), returns
+# want g.out. After a direct call, a register the callee may change that is outside ABI_OUT and not really read is treated as dead:
+# the callee does not write it back and the caller does not reload it. A later call is then handed the caller's own stale value
+# instead of the callee's leftover: both are garbage under the MIPS ABI, which compiled code never reads.
+WEAK = not os.environ.get('NOWEAK')
+def live2(g):
+    N = len(g.ins); L = [frozenset()]*(N+3); exitl = frozenset(g.out & CROSS)
+    for rnd in range(60):
+        change = False
+        for k in range(N-1, -1, -1):
+            n = g.ins[k]; parts = []
+            for t in g.succ[k]:
+                if t == 'ret': parts.append(exitl)
+                elif t is None or t == 'end': parts.append(exitl - (frozenset() if NOTAILDEF else effect(g, g.end if t == 'end' else n.tgt if n.kind in ('b', 'j') else 'i')[1]))
+                else: parts.append(L[t])
+            s = set().union(*parts)
+            if n.kind in ('call', 'icall'): s -= effect(g, n.tgt if n.kind == 'call' else 'i')[1]
+            if n.kind in CTL0 and k+1 < N:
+                d = g.ins[k+1]
+                if n.likely and LIKELY and n.kind == 'b' and len(parts) == 2: s = (parts[0] - d.wr) | d.rd | parts[1]
+                else: s = (s - d.wr) | d.rd if not n.likely else s | d.rd
+            if n.kind == 'sys': s |= {2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
+            s = frozenset((s - n.wr) | n.rd)
+            if s != L[k]: L[k] = s; change = True
+        if not change: break
+    return L
+CTL0 = ('b', 'j', 'jr', 'ret', 'bal', 'call', 'icall')
+def after_call(g, k):
+    """Registers live after the call at k, less the callee's leftovers nobody really reads (WEAK)."""
+    a = g.L[k+2] if k+2 < len(g.ins) else frozenset()
+    t = G.get(g.ins[k].tgt)
+    if not WEAK or t is None: return a
+    return a - ((t.maydef - KEEP) - (g.L2[k+2] if k+2 < len(g.ins) else frozenset()))
+# Who can call each function from where we cannot see (the host, data pointers, lui/addiu addresses): used by NARROW and HIW.
+import glob as _gl
+_ht = ''.join(open(f, errors='replace').read() for f in _gl.glob(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), '..', 'host', '*.[ch]')))
+taken = {int(x, 16) for x in re.findall(r'\b0x(00[0-9a-fA-F]{6})\b', _ht)} | {int(x, 16) for x in re.findall(r'\b[OFH]_([0-9a-f]{8})\b', _ht)}
+taken |= ptrs | {0x180008}      # direct j / jal targets are not taken: their callers are in G
+for g in G.values():      # addresses built in registers (lui + addiu / ori)
+    hi = {}
+    for n in g.ins:
+        op = n.i >> 26; rt = n.i >> 16 & 31; rs = n.i >> 21 & 31
+        if op == 15: hi[rt] = (n.i & 0xffff) << 16
+        elif op in (9, 13) and rs in hi: taken.add((hi[rs] + (s16(n.i) if op == 9 else n.i & 0xffff)) & 0xffffffff)
+HCALL = {a: set() for a in G}; HTAIL = {a: set() for a in G}      # tail exits: the callee returns straight to the tailer's callers
+for a, g in G.items():
+    for n in g.ins:
+        if n.kind == 'call' and n.tgt in G: HCALL[n.tgt].add(a)
+        elif n.kind in ('b', 'j') and n.tgt not in g.lab and n.tgt in G: HTAIL[n.tgt].add(a)
+    if g.end in G and ('end' in g.succ[-1] or len(g.ins) > 1 and 'end' in g.succ[-2]): HTAIL[g.end].add(a)
+# NARROW (NONARROW=1 = off): return registers (r2 r3 f0-f3) are written back only where some caller really reads them (WEAK's
+# live2 sees it). A function with callers out of sight (taken, wraps, natives, no known callers) gives r2, r3 and f0 (the host
+# reads those); f1-f3 only if some indirect call site really reads them afterwards (checked below, the recompile stops if so).
+# So a void function does not pass its caller's r2 through (r2 was live-in, often as a u64 local, wherever it might not be set).
+KEEP = ABI_OUT if os.environ.get('NONARROW') else frozenset()
+TAKEN_OUT = ABI_OUT if os.environ.get('NONARROW') else frozenset({2, 3, FR})
+for a, g in G.items():
+    g.out = set(KEEP if not (a in taken or g.name in WRAP or getattr(g, 'ishle', 0) or not (HCALL[a] | HTAIL[a])) else TAKEN_OUT)
 todo = True; rounds = 0
 callers = collections.defaultdict(set)
 for a, cs in callees.items():
@@ -397,10 +464,11 @@ while work:
     for a in work:
         g = G[a]
         g.L = live(g); li = set(g.L[0]) & CROSS if g.name not in HLE else set(ABI_IN)
+        if WEAK: g.L2 = live2(g)
         if li != g.livein: g.livein = li; nxt |= callers[a] & set(G); 
         for k, n in enumerate(g.ins):                       # what callers want back from each callee
             t, after = None, None
-            if n.kind == 'call': t, after = n.tgt, (g.L[k+2] if k+2 < len(g.ins) else frozenset())
+            if n.kind == 'call': t, after = n.tgt, after_call(g, k)
             elif n.kind in ('b', 'j') and n.tgt not in g.lab: t, after = n.tgt, g.out
             elif 'end' in g.succ[k]: t, after = g.end, g.out
             if t in G:
@@ -408,6 +476,13 @@ while work:
                 if w2 != G[t].out: G[t].out = w2; nxt.add(t)
     work = nxt
 sys.stderr.write(f'{len(G)} functions, liveness in {rounds} rounds\n')
+for _a in os.environ.get('RDBG', '').split():      # RDBG="addr ...": liveness facts of those functions (debug)
+    _g = G[int(_a, 16)]; sys.stderr.write(f'{_a} {_g.name}: in {sorted(_g.livein)} out {sorted(_g.out)} taken {int(_a, 16) in taken} callers {[G[x].name for x in HCALL[int(_a, 16)]][:6]} tailers {[G[x].name for x in HTAIL[int(_a, 16)]][:4]}\n')
+if WEAK:      # NARROW's assumption: after an indirect call (or an unknown jump target) nothing outside TAKEN_OUT is really read
+    for g in G.values():
+        for k, n in enumerate(g.ins):
+            if (n.kind == 'icall' or n.kind == 'call' and n.tgt not in G) and k+2 < len(g.ins) and (g.L2[k+2] & ABI_OUT) - TAKEN_OUT:
+                sys.exit(f'NARROW: {g.name} reads {sorted((g.L2[k+2] & ABI_OUT) - TAKEN_OUT)} after the indirect call at {n.a:x}')
 # which registers hold a real 64-bit value where: forward per instruction, so a call passes on only what is 64-bit at that call.
 # A register 64-bit anywhere in a function is a u64 local there; the others are s32 locals (read back sign-extended).
 SETHL = lambda n: n.i >> 26 == 0 and n.i & 63 in (17, 19) or n.i >> 26 == 28 and (n.i & 63 in (17, 19) or n.i & 63 == 41 and (n.i >> 6 & 31) in (8, 9))
@@ -435,29 +510,32 @@ def step(n, s, inw=frozenset()):
     return w
 def flow(g):
     N = len(g.ins); IN = [None] * N; IN[0] = set(g.inw); wide = set(g.inw); retw = set(); sites = {}
+    need = set()      # 64-bit where it is live: only these registers need u64 locals (a wide value that is dead everywhere it is wide can be s32)
     work = [0]
     while work:
-        k = work.pop(); n = g.ins[k]; s = IN[k]
+        k = work.pop(); n = g.ins[k]; s = IN[k]; need |= s & g.L[k]
         if n.kind in CTL:
             t1 = step(n, s, g.inw); slot = g.ins[k+1] if k+1 < N else None
             out = step(slot, t1, g.inw) | (t1 if n.likely else set()) if slot else t1
             wide |= t1 | out          # values set in the delay slot count, even if the call then replaces them
             if n.kind in ('call', 'icall'):
                 t = n.tgt if n.kind == 'call' else None
+                need |= out & (G[t].livein if t in G else set(ABI_IN))
                 if t in G: sites[t] = sites.get(t, frozenset()) | frozenset(out & G[t].livein); out = (out - effect(g, t)[1]) | (G[t].retw & effect(g, t)[1])
                 else: out = out - set(ABI_OUT)
         else: out = step(n, s, g.inw)
         if n.kind == 'sys': out = out - {2, 3}
         wide |= out
         for t in g.succ[k]:
-            if t == 'ret': retw |= out
+            if t == 'ret': retw |= out; need |= out & g.out
             elif t is None or t == 'end':
                 tt = n.tgt if t is None and n.kind in ('b', 'j') else g.end if t == 'end' else None
+                need |= out & ((G[tt].livein if tt in G else set(ABI_IN)) | g.out)
                 if tt in G: sites[tt] = sites.get(tt, frozenset()) | frozenset(out & G[tt].livein); retw |= (out - G[tt].maydef) | G[tt].retw
                 else: retw |= out
             elif isinstance(t, int) and t < N:
                 if IN[t] is None or not out <= IN[t]: IN[t] = (IN[t] or set()) | out; work.append(t)
-    return wide, frozenset(retw), sites
+    return (wide if os.environ.get('NOWIDENEED') else need), frozenset(retw), sites      # NOWIDENEED=1: u64 wherever 64-bit at all (old)
 ch = True; rnd = 0
 while ch:
     ch = False; rnd += 1
@@ -490,11 +568,35 @@ if os.environ.get('WHY'):
     sys.stderr.write('local 64-bit roots (op, fn, reg): ' + str(roots.most_common(25)) + '\n')
 sys.stderr.write(f'widths in {rnd} rounds; {sum(len(g.wide) for g in G.values())} wide registers in {sum(1 for g in G.values() if g.wide)} functions\n')
 
+# High-word skip (NOHIW=1 = off): a 32-bit local written back to its 64-bit c->r slot takes str + asr + str. Where no reader can see
+# the slot as 64 bits until it is written whole again, only the low word is stored. Readers: the callee and everything it calls (u64
+# locals: g.wide; natives, wraps, indirect calls, syscalls and unknown targets: all), and, after the function returns, its callers and
+# theirs (their u64 locals). A function whose callers are not all known (address taken in data or by lui/addiu, jump targets, entries,
+# called from the host, wraps) keeps every high word for its callers.
+HIW = not os.environ.get('NOHIW'); GPR = frozenset(k for k in CROSS if k < 32) | {29}
+if HIW:
+    callers, tailers = HCALL, HTAIL
+    OBS_IN = {}
+    for a, g in G.items():
+        allr = getattr(g, 'ishle', 0) or g.name in WRAP or g.icall or any(n.kind in ('jr', 'sys', 'icall') for n in g.ins) or any(t not in G for t in callees[a])
+        OBS_IN[a] = set(GPR) if allr else set(g.wide) & GPR
+    OBS_OUT = {a: set(GPR) if a in taken or g.name in WRAP or getattr(g, 'ishle', 0) or not (callers[a] | tailers[a]) else set() for a, g in G.items()}
+    ch = True
+    while ch:
+        ch = False
+        for a in G:
+            n0 = len(OBS_IN[a]) + len(OBS_OUT[a])
+            for t in callees[a]:
+                if t in G: OBS_IN[a] |= OBS_IN[t]
+            for c_ in callers[a]: OBS_OUT[a] |= G[c_].wide & GPR      # they reload the slot after the call; then write their own value back whole if needed
+            for c_ in tailers[a]: OBS_OUT[a] |= OBS_OUT[c_] | (G[c_].wide & GPR)
+            if len(OBS_IN[a]) + len(OBS_OUT[a]) != n0: ch = True
+    sys.stderr.write(f'high-word skip: {sum(1 for a in G if OBS_OUT[a] != GPR)} of {len(G)} functions with all callers known\n')
 def rn(k): 
     return {HI: 'hi', LO: 'lo', HI1: 'hi1', LO1: 'lo1', SA: 'sa', ACC: 'acc', FC: 'fc'}.get(k) or (f'f{k-FR}' if k >= FR else f'r{k}')
 def cn(k):
     return {HI: 'c->hi', LO: 'c->lo', HI1: 'c->hi1', LO1: 'c->lo1', SA: 'c->sa', ACC: 'c->acc', FC: 'c->fc'}.get(k) or (f'c->f[{k-FR}]' if k >= FR else f'c->r[{k}].d[0]')
-def flush(ks, xs): return ''.join(f'{cn(k)} = {rn(k)}; ' + (f'c->r[{k}].d[1] = x{k}; ' if k in xs else '') for k in sorted(ks))
+def flush(ks, xs, low=()): return ''.join((f'c->r[{k}].w[0] = (u32){rn(k)}; ' if k in low else f'{cn(k)} = {rn(k)}; ') + (f'c->r[{k}].d[1] = x{k}; ' if k in xs else '') for k in sorted(ks))
 def load(ks, xs): return ''.join(f'{rn(k)} = {cn(k)}; ' + (f'x{k} = c->r[{k}].d[1]; ' if k in xs else '') for k in sorted(ks))
 # Callee-saved registers are C locals here (PRIV, never cross a call), so the prologue's saves of them store the locals' zero start
 # values and the epilogue's restores load into dead locals. Drop saves to r29 slots of PRIV registers not yet written (straight-line
@@ -538,23 +640,27 @@ def emit_(g):
     if useV: o.append('  Q *const V = c->vf;')
     o.append('  r29 = c->r[29].d[0]; ' + ('r28 = GP; ' if 28 in regs else '') + load((g.L[0] | g.livein) & regs & CROSS, xs))
     spw = any(29 in n.wr for n in g.ins)
-    sp = 'c->r[29].d[0] = r29; '
+    # SPLOW (NOSPLOW=1 = off): every reader of the r29 slot takes 32 bits (generated code: s32 locals; host: (u32)), so only its low word is stored
+    sp = 'c->r[29].d[0] = r29; ' if os.environ.get('NOSPLOW') else 'c->r[29].w[0] = (u32)r29; '
+    def lowfor(t): return frozenset() if not HIW or t not in G else frozenset(k for k in GPR if k not in g.wide and k not in OBS_IN[t] and k not in OBS_OUT[g.a] and k not in xs)
+    lowret = frozenset() if not HIW else frozenset(k for k in GPR if k not in g.wide and k not in OBS_OUT[g.a] and k not in xs)
+    def spf(t): return 'c->r[29].w[0] = (u32)r29; ' if 29 in lowfor(t) else sp
     wr = set().union(*[n.wr for n in g.ins])
     def arg(t):
         ks = effect(g, t)[0] & regs & CROSS
-        return flush(ks & wr_or_called, xs) + (sp if spw or True else '')
+        return flush(ks & wr_or_called, xs, lowfor(t)) + spf(t)
     wr_or_called = set(wr)
     for n in g.ins:
         if n.kind in ('call', 'icall'): wr_or_called |= effect(g, n.tgt if n.kind == 'call' else 'i')[1]
     wr_or_called &= regs
-    ret = lambda: flush(g.out & CROSS & regs & wr_or_called, xs) + 'return;'
+    ret = lambda: flush(g.out & CROSS & regs & wr_or_called, xs, lowret) + 'return;'
     def callto(t, a):
         if t in G: return f'F_{t:08x}(c, m);'
         return f'guest_call(c, m, 0x{t:x});'
-    def tail(t): return '{ ' + flush((effect(g, t)[0] | (g.out & CROSS)) & regs & wr_or_called & CROSS, xs) + sp + callto(t, 0) + ' return; }'
+    def tail(t): return '{ ' + flush((effect(g, t)[0] | (g.out & CROSS)) & regs & wr_or_called & CROSS, xs, lowfor(t) & lowret) + spf(t) + callto(t, 0) + ' return; }'
     def back(t, k):
         ks = effect(g, t)[1] & regs & CROSS
-        if k+2 < N: ks &= g.L[k+2]
+        if k+2 < N: ks &= after_call(g, k) if t != 'i' else g.L[k+2]
         return load(ks, xs)
     slot = lambda k: g.ins[k+1].c if k+1 < N and g.ins[k+1].kind == '' else ''
     inslot = {k+1 for k, n in enumerate(g.ins) if n.kind in ('b', 'j', 'jr', 'ret', 'bal', 'call', 'icall')}

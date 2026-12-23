@@ -21,8 +21,9 @@ static int snd_fd = -1;
 static int snd_pread(void *b, u32 n, u64 off) { return pread(snd_fd, b, n, off); }
 #endif
 #define NTRK 8
+#define RA 512      /* ADX frames read ahead at a time: 0.34 s at 48 kHz */
 typedef struct { u32 owner, on, ended, f0; u64 base; u32 size, data, ch, rate, total, pos, lp, lstart, lend; int c1, c2; s32 h1[2], h2[2];
-    s16 buf[2][32]; u32 bi, bn; float vol, frac; s16 last[2], cur[2]; u8 rb[64 * 36]; u32 rbf, rbn; } Trk;     /* rb: 64 frames read at once (rbf = first, rbn = count) */
+    s16 buf[2][32]; u32 bi, bn; float vol, frac; s16 last[2], cur[2]; u8 rb[RA * 36]; u32 rbf, rbn; u32 err; } Trk;     /* rb: 64 frames read at once (rbf = first, rbn = count) */
 static u16 port_vol[32];      /* effect port volumes, 256 = full */
 static Trk trk[NTRK]; static u64 cvm; static int snd_ok;
 static u32 be32(const u8 *p) { return p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
@@ -46,12 +47,29 @@ static void snd_init(const char *path) {
         memcpy(cvd[ncvd].n, d + o + 33, l); cvd[ncvd].n[l] = 0; char *sc = strchr(cvd[ncvd].n, ';'); if (sc) *sc = 0; cvd[ncvd].lsn = le32(d + o + 2); cvd[ncvd].size = le32(d + o + 10); ncvd++; o += d[o]; }
     free(d); snd_ok = 1; printf("-- sound on: %d files in the CVM\n", ncvd); }
 
+/* the next RA frames of each track, read ahead by a helper thread (snd_ahead), so the mixer does not wait for the card (it has ~21 ms). nx belongs to
+   track slot k while base matches; the mixer takes it under the lock when it gets there and reads itself only when it is not ready (a track's start) */
+static struct { u64 base; u32 f, n; u8 d[RA * 36]; } nx[NTRK]; static u32 ra_hit, ra_miss, ra_err;
+static u32 ra_want(const Trk *t) { u32 f = t->rbf + t->rbn; if (t->lp && f * 32 >= t->lend) f = t->lstart / 32; else if (f * 32 >= t->total) return ~0u; return f; }
+#ifdef __vita__
+static int snd_ahead(SceSize n, void *a) { (void)n; (void)a; static u8 tmp[RA * 36]; for (;;) { int did = 0;
+        for (int k = 0; k < NTRK; k++) { LOCK(); Trk *t = &trk[k]; u32 f = t->on && t->rbn ? ra_want(t) : ~0u, fb = 18 * t->ch; u64 b = t->base, d = t->data; int need = f != ~0u && !(nx[k].base == b && nx[k].f == f && nx[k].n); UNLOCK();
+            if (!need) continue; int r = snd_pread(tmp, RA * fb, b + d + (u64)f * fb); if (r < (int)fb) { ra_err++; continue; } did = 1;
+            LOCK(); if (t->on && t->base == b) { nx[k].base = b; nx[k].f = f; nx[k].n = r / fb; memcpy(nx[k].d, tmp, r); } UNLOCK(); }
+        if (!did) sceKernelDelayThread(10000); } return 0; }
+#endif
 /* one ADX frame (32 samples) per channel into t->buf; returns 0 at the end */
 static int adx_frame(Trk *t) {
     if (t->lp && t->pos >= t->lend) { t->pos = t->lstart; }       /* loop points are in samples; frames line up with them (alignment 8.. checked below) */
     if (t->pos >= t->total) return 0;
     u32 fr = t->pos / 32, fb = 18 * t->ch;
-    if (fr < t->rbf || fr >= t->rbf + t->rbn) { int r = snd_pread(t->rb, 64 * fb, t->base + t->data + (u64)fr * fb); if (r < (int)fb) return 0; t->rbf = fr; t->rbn = r / fb; }
+    if (fr < t->rbf || fr >= t->rbf + t->rbn) { const int k = t - trk;
+        if (nx[k].n && nx[k].base == t->base && nx[k].f == fr) { memcpy(t->rb, nx[k].d, nx[k].n * fb); t->rbf = fr; t->rbn = nx[k].n; nx[k].n = 0; ra_hit++; }
+        else { int r = snd_pread(t->rb, 64 * fb, t->base + t->data + (u64)fr * fb); ra_miss++;
+            if (r < (int)fb) {      /* a failed read, not the end of the track: silence for one frame, then try again; give up after ~3 s */
+                ra_err++; if (t->err++ < 5 || t->err == 4500) printf("-- MUSIC READ failed (%x), track at %u of %u, try %u\n", r, t->pos, t->total, t->err); if (t->err >= 4500) return 0;
+                memset(t->buf, 0, sizeof t->buf); t->bi = 0; t->bn = 32; return 1; }
+            t->err = 0; t->rbf = fr; t->rbn = r / fb; } }
     u8 (*f)[18] = (u8 (*)[18])(t->rb + (fr - t->rbf) * fb);
     for (u32 c = 0; c < t->ch; c++) { int sc = (f[c][0] << 8 | f[c][1]) & 0x1fff; s32 h1 = t->h1[c], h2 = t->h2[c];
         for (int i = 0; i < 32; i++) { int nb = f[c][2 + i / 2]; nb = i & 1 ? nb & 15 : nb >> 4; if (nb & 8) nb -= 16;
@@ -61,6 +79,8 @@ static int adx_frame(Trk *t) {
     t->bi = t->pos % 32; t->bn = 32; t->pos = (fr + 1) * 32; return 1; }
 static int trk_next(Trk *t) { if (t->bi >= t->bn && !adx_frame(t)) return 0; t->last[0] = t->cur[0]; t->last[1] = t->cur[1]; t->cur[0] = t->buf[0][t->bi]; t->cur[1] = t->buf[1][t->bi]; t->bi++; return 1; }
 static void se_mix(s32 *acc, int n); static void mov_mix(s32 *acc, int n);
+/* (x * g) >> 15 for a 16-bit x and |g| < 2^30: one SMULWx on the ARM instead of a 64-bit product and shift */
+static inline s32 q15(s16 x, s32 g) { return (s32)(((s64)(g * 2) * x) >> 16); }
 /* mix n stereo frames at 48 kHz */
 static void snd_mix(s16 *out, int n) {
     static s32 acc[2 * 2048]; if (n > 2048) n = 2048; memset(acc, 0, n * 8);
@@ -68,11 +88,11 @@ static void snd_mix(s16 *out, int n) {
     static int fx = -1; if (fx < 0) fx = !cfg("NOSNDFX");      /* SNDFX: integer mixing (16.16 position, Q15 gain): no float<->int moves a sample on the A9 (much faster there); NOSNDFX.txt = float */
     for (int k = 0; k < NTRK; k++) { Trk *t = &trk[k]; if (!t->on) continue; float step = t->rate / 48000.f, v = t->vol;
         if (fx) { u32 f = (u32)(t->frac * 65536.f + 0.5f), st = (u32)((u64)t->rate * 65536 / 48000); s32 vq = (s32)(v * 32768.f + 0.5f);
-            for (int i = 0; i < n; i++) { while (f >= 65536) { f -= 65536; if (!trk_next(t)) { t->ended = 1; __sync_synchronize(); t->on = 0; break; } } if (!t->on) break;
+            for (int i = 0; i < n; i++) { while (f >= 65536) { f -= 65536; if (!trk_next(t)) { if (t->lp) printf("-- MUSIC LOOP TRACK ENDED at %u of %u (frame %u)\n", t->pos, t->total, frames); t->ended = 1; __sync_synchronize(); t->on = 0; break; } } if (!t->on) break;
                 s32 h = (s32)(f >> 1), a0 = t->last[0] + (((t->cur[0] - t->last[0]) * h) >> 15), a1 = t->last[1] + (((t->cur[1] - t->last[1]) * h) >> 15);
-                acc[2 * i] += (s32)(((s64)a0 * vq) >> 15); acc[2 * i + 1] += (s32)(((s64)a1 * vq) >> 15); f += st; }
+                acc[2 * i] += q15(a0, vq); acc[2 * i + 1] += q15(a1, vq); f += st; }
             t->frac = f * (1 / 65536.f); continue; }
-        for (int i = 0; i < n; i++) { while (t->frac >= 1) { t->frac -= 1; if (!trk_next(t)) { t->ended = 1; __sync_synchronize(); t->on = 0; break; } } if (!t->on) break;
+        for (int i = 0; i < n; i++) { while (t->frac >= 1) { t->frac -= 1; if (!trk_next(t)) { if (t->lp) printf("-- MUSIC LOOP TRACK ENDED at %u of %u (frame %u)\n", t->pos, t->total, frames); t->ended = 1; __sync_synchronize(); t->on = 0; break; } } if (!t->on) break;
             acc[2 * i] += (s32)((t->last[0] + (t->cur[0] - t->last[0]) * t->frac) * v); acc[2 * i + 1] += (s32)((t->last[1] + (t->cur[1] - t->last[1]) * t->frac) * v); t->frac += step; } }
     se_mix(acc, n); mov_mix(acc, n);
     UNLOCK();
@@ -102,7 +122,7 @@ HF(_destroyHandleAndWork__11HyAdxPlayerFv) { LOG("adxdestroy %08x\n", A(0)); LOC
 HF(getStatus__11HyAdxPlayerFv) {
     if (!snd_ok) { for (int i = 0; i < 64; i++) if (fake_own[i] == A(0)) { RET(frames - fake_start[i] < 180 ? 3 : 5); return; } RET(0); return; }
     static int det = -1; if (det < 0) det = cfg("SNDDET") != 0;      /* SNDDET (diag, PC env / Vita file): a track ends after its length in frames, not when the mixer gets there: PC and Vita states comparable past track ends */
-    /* no lock (NOSNDLF.txt = old): the mixer holds it through card reads (trk_next), and the game core polls this. Only the game thread
+    /* no lock (NOSNDLF.txt = with the lock): the mixer holds it through card reads (trk_next), and the game core polls this. Only the game thread
        changes owners and starts tracks; the mixer sets ended before it clears on, so a racing read sees "playing" one call longer, never "stopped" */
     static int lk = -1; if (lk < 0) lk = cfg("NOSNDLF") != 0; if (lk) LOCK();
     Trk *t = trk_of(A(0), 0); u32 on = t ? ((volatile Trk *)t)->on : 0; __sync_synchronize(); u32 en = t ? ((volatile Trk *)t)->ended : 0;
@@ -134,7 +154,13 @@ static void se_mix(s32 *acc, int n) {
     for (int k = 0; k < NVOI; k++) { Voi *v = &voi[k]; if (!v->on) continue;
         if (fx) { u32 f = (u32)(v->frac * 65536.f + 0.5f), st = (u32)(v->step * 65536.f + 0.5f); float pv = port_vol[v->port] / 256.f;
             s32 gl = (s32)(v->g * pv * v->vl * 32768.f), gr = (s32)(v->g * pv * v->vr * 32768.f);
-            for (int i = 0; i < n; i++) { while (f >= 65536) { f -= 65536; if (v->bi >= 28 && !vag_block(v)) { v->on = 0; break; } v->last = v->cur; v->cur = v->buf[v->bi++]; } if (!v->on) break;
+            int i = 0;
+            if (!v->fade) { s32 la = v->last, cu = v->cur; int bi = v->bi; s32 *o = acc;      /* the usual case, with the voice's state in registers */
+                for (; i < n; i++, o += 2, f += st) {
+                    while (f >= 65536) { f -= 65536; if (bi >= 28) { if (!vag_block(v)) { v->on = 0; goto out; } bi = 0; } la = cu; cu = v->buf[bi++]; }
+                    s32 x = la + (((cu - la) * (s32)(f >> 1)) >> 15); o[0] += q15(x, gl); o[1] += q15(x, gr); }
+              out: v->last = la; v->cur = cu; v->bi = bi; v->frac = f * (1 / 65536.f); continue; }
+            for (; i < n; i++) { while (f >= 65536) { f -= 65536; if (v->bi >= 28 && !vag_block(v)) { v->on = 0; break; } v->last = v->cur; v->cur = v->buf[v->bi++]; } if (!v->on) break;
                 if (v->fade) { v->g += v->dg; v->fade--; gl = (s32)(v->g * pv * v->vl * 32768.f); gr = (s32)(v->g * pv * v->vr * 32768.f); }
                 s32 x = v->last + (((v->cur - v->last) * (s32)(f >> 1)) >> 15); acc[2 * i] += (s32)(((s64)x * gl) >> 15); acc[2 * i + 1] += (s32)(((s64)x * gr) >> 15); f += st; }
             v->frac = f * (1 / 65536.f); continue; }
@@ -185,15 +211,18 @@ static int snd_thread(SceSize n, void *a) { (void)n; (void)a; int port = sceAudi
 #ifdef PROF
         extern volatile int g_cur5; int psv = g_cur5; g_cur5 = 19960 + 35;      /* core 2's marker while the mixer runs */
 #endif
-        snd_mix(b[k], 1024);
+        { static u32 late; static u64 worst; u64 t0 = now_us(); snd_mix(b[k], 1024); u64 d = now_us() - t0;      /* over ~20 ms: the output ran dry, a gap you can hear (sound gap meter) */
+          if (d > 20000) { late++; if (d > worst) worst = d; printf("-- SOUND GAP %u: mixing took %.0f ms at frame %u (longest %.0f)\n", late, d / 1e3, frames, worst / 1e3); } }
         if (test) { int ph = nb / 47 % 4; for (int i = 0; i < 1024; i++) { s16 w = (nb * 1024 + i) / 55 & 1 ? 6000 : -6000; b[k][2 * i] = ph == 0 ? w : 0; b[k][2 * i + 1] = ph == 2 ? w : 0; } }     /* SNDTEST.txt: 1 s beep left, silence, beep right, silence */
         for (int i = 0; i < 1024; i++) { int l = abs(b[k][2 * i]), r = abs(b[k][2 * i + 1]); if (l > pl) pl = l; if (r > pr) pr = r; }     /* peak per channel, logged every ~10 s */
+        if (nb % 470 == 469) { char o[200]; int q = 0; o[0] = 0; for (int i = 0; i < NTRK; i++) if (trk[i].on) q += snprintf(o + q, sizeof o - q, " [%d: %u Hz %s vol %.3f at %.1f s]", i, trk[i].rate, trk[i].lp ? "loop" : "once", trk[i].vol, trk[i].rate ? (double)trk[i].pos / trk[i].rate : 0);
+              printf("-- MUSIC frame %u: tracks%s; reads ahead %u, late %u, failed %u\n", frames, q ? o : " none", ra_hit, ra_miss, ra_err); }
         if (++nb % 470 == 0 && shown < 12 && (pl || pr)) { printf("-- audio peaks: left %d right %d\n", pl, pr); shown++; pl = pr = 0; }
 #ifdef PROF
         g_cur5 = psv;
 #endif
         sceAudioOutOutput(port, b[k]); k ^= 1; } return 0; }
-static void snd_start(void) { if (!snd_ok) return; int m12 = !cfg("NOSND12"); SceUID t = sceKernelCreateThread("snd", snd_thread, 0x10000100 - 8, 0x8000, 0, SCE_KERNEL_CPU_MASK_USER_1 | (m12 ? SCE_KERNEL_CPU_MASK_USER_2 : 0), 0); if (m12) printf("-- sound mixer on cores 1-2 (NOSND12.txt: core 1 only)\n"); sceKernelStartThread(t, 0, 0); { void thr_add(SceUID, const char *); thr_add(t, "snd"); } }
+static void snd_start(void) { if (!snd_ok) return; { SceUID r = sceKernelCreateThread("sndrd", snd_ahead, 0x10000100 - 9, 0x4000, 0, SCE_KERNEL_CPU_MASK_USER_1 | SCE_KERNEL_CPU_MASK_USER_2, 0); if (r > 0) sceKernelStartThread(r, 0, 0); } int m12 = !cfg("NOSND12"); SceUID t = sceKernelCreateThread("snd", snd_thread, 0x10000100 - 8, 0x8000, 0, SCE_KERNEL_CPU_MASK_USER_1 | (m12 ? SCE_KERNEL_CPU_MASK_USER_2 : 0), 0); if (m12) printf("-- sound mixer on cores 1-2 (NOSND12.txt: core 1 only)\n"); sceKernelStartThread(t, 0, 0); { void thr_add(SceUID, const char *); thr_add(t, "snd"); } }
 static void snd_frame(void) { }
 #else
 static FILE *wav; static u32 wavn;

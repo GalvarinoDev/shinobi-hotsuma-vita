@@ -74,7 +74,7 @@ static void kfcv(CPU *restrict c, u8 *restrict m, u8 *po, u8 *pm, u8 *pi, u8 *pp
     V[11] = v11; V[12] = v12; V[13] = v13; V[14] = v14; V[15] = v15; c->vacc = vacc;
 }
 #ifdef __ARM_NEON
-/* The same as kfcv, by hand in NEON registers (GCC keeps Q unions in memory): plain float32x4_t locals, one point at a time.
+/* The same as kfcv, in NEON registers (GCC keeps Q unions in memory): plain float32x4_t locals, one point at a time.
    Needs VF0 == (0,0,0,1) (the caller checks): then the original's v6 is +0 everywhere and v7 / v0.w are 1, kept as vectors
    so every operation (0 + x, 1 * z, 1 * q) is still done. The output must not overlap the input points (the caller checks). */
 static void kfcv_n(CPU *restrict c, u8 *restrict m, u8 *po, u8 *pm, u8 *pi, u8 *pp, u32 n) {

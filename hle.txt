@@ -144,14 +144,34 @@ Draw__12VanishEffectFv wrap
 Draw__13VanishEffectsFv wrap
 KfpSetHyTextureVertex wrap
 KfpSetHyPolygonVertex wrap
+KfpSetHyParticleVertex wrap
+_kfpEndDraw wrap
 Draw__14CPlayerMufflerFv wrap
 TransferBank__11IzSoundBankFUiUiiUii wrap
 # sound effects: every message to the IOP sound driver passes here (host/snd.c)
 SetQueue__19IzSoundCommandQueueFUiUsPUc wrap
 __ct__9StageMainFP6MlTaskssssPUs wrap
 KfCheckViewVolume wrap
+# DRAWTIME (test): the model tree walk timed whole
+KfmDrawModelTreeLoop__FPC7KfModelP8KfMatrixP8KfMatrix12KfBufferMode wrap
 KfCopyMatrix wrap
 IzMemCopy wrap
 KfTRS2Matrix wrap
+_kfmDrawModelBody__FP6KfBodyPC8KfMatrixP112KfBufferMode wrap
 KfGetPosture wrap
 Damage__7CPlayerFP7IzPointP10SPowerData wrap
+# collision broad phase (host/kfcol.h)
+_collisionStackCheckS_M__FP12ColStackListP17IzCollisionSphereP12ColDataModelP13ColDataObject wrap
+_colLinkCheckStackData__FP12ColLinkLevelP17IzCollisionSphereP12ColStackList wrap
+# software doubles that run every frame (host/kfdbl.h)
+__floatdisf wrap
+__udivdi3 wrap
+# D-pad Up / Down as L2 / R2 in play (host/host.c DPADLR)
+PadSystemProc__Fv wrap
+# store-buffer helpers (host/kfstore.h)
+KfBufferAlloc wrap
+KfBufferSetRefDirect wrap
+KfBufferSetRefUnpack wrap
+KfGetStorePointer wrap
+KfReleaseStorePointer wrap
+KfSetGsRegister wrap

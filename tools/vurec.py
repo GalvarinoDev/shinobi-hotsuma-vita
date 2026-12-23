@@ -7,6 +7,9 @@ import sys, struct, re
 
 def u32(x): return x & 0xffffffff
 
+# entries a C version of an image hands back to (host/kpk.h: the clipper and the state sub-commands of 1e56d13e, the same sub-commands of 3f99ea14)
+EXTRA = {0x1e56d13e: (0x20e, 0xf4, 0xfc, 0x119, 0x11e, 0x12a, 0x13f), 0x3f99ea14: (0x9d, 0xa5, 0xbd, 0xc2, 0xce, 0xe3)}
+
 class Img:
     def __init__(s, fn):
         d = open(fn, 'rb').read()
@@ -193,7 +196,8 @@ class Gen:
             if not useI and (lo >> 25) in (0x21, 0x25): s.links.add(pc + 2)
             if up >> 30 & 1: s.leaders.add(pc + 2)
         s.leaders = {p for p in s.leaders if p < n}
-        s.jtargets = sorted(s.links | set(im.jr) | set(im.ent))
+        s.jtargets = sorted(s.links | set(im.jr) | set(im.ent) | {p for p in EXTRA.get(im.h, ()) if p < n})
+
 
     def pair(s, pc, st, L):
         """emit one pair; st = block timing state; returns branch info (kind, target expr / None, cond expr / None)."""
@@ -344,9 +348,9 @@ class Gen:
     def block(s, start):
         st = dict(c=0, rdy={}, qat=0, qdone=False, slots=[], needmac=set(), lastprod=None, pat=0, pknown=False)
         L = [f'L_{start:03x}:;', f'PB({len(BLOCKS)});', 'macin = macl;']
-        if NEON and (s.im.h, start) in HOOKS: L.append(HOOKS[(s.im.h, start)] + '();')     # hand-written replacement (host/vuhook.h); falls through when it declines
+        if NEON and (s.im.h, start) in HOOKS: L.append(HOOKS[(s.im.h, start)] + '();')     # our own replacement (host/vuhook.h); falls through when it declines
         if (s.im.h, start) in NATIVE:     # native replacement (w_hook in host/vu1.c): 1 = go on at NATIVE's label, 2 = end the run here, 0 = not taken
-            L += ['{ @SAVE@', f'  int r_ = w_hook({start:#x}); if (r_) {{ @LOAD@', f'    if (r_ == 1) goto L_{NATIVE[(s.im.h, start)]:03x}; END({NATIVE_END[s.im.h]:#x}); }} }}']
+            L += ['{ @SAVE@', f'  int r_ = w_hook({start:#x}); if (r_) {{ @LOAD@', f'    if (r_ == 1) goto L_{NATIVE[(s.im.h, start)]:03x}; if (r_ == 3) END(v1.tpc); END({NATIVE_END[s.im.h]:#x}); }} }}']
         if (s.im.h, start) in NATIVE2:    # s_hook (host/vu1.c) returns the block to go on at; its own block means "run this block's microcode"
             L += ['{ @SAVE@', '  v1.qold = qold; v1.qrem = qrem;', f'  int r_ = s_hook({start:#x}); if (r_) {{ @LOAD@', '    macin = macl; switch (r_) {']
             L += [f'      case {t:#x}: goto L_{t:03x};' for t in NATIVE2[(s.im.h, start)]] + [f'      default: goto M_{start:03x}; }} }} }}', f'M_{start:03x}:;']
@@ -542,24 +546,33 @@ class Gen:
 
 BLOCKS = []
 import os; NOREGION = os.environ.get('NOREGION') == '1'
-# blocks with a hand-written NEON replacement (macros in host/vuhook.h), e.g. {(0x0a84753a, 0x050): 'HOOK_W50'}.
+# blocks with a NEON replacement of our own (macros in host/vuhook.h), e.g. {(0x0a84753a, 0x050): 'HOOK_W50'}.
 # HOOK_W50 is exact (test/vuhook.sh) but made the Vita slower: most world vertices leave it for the
 # clip path at 0x308 after a vertex or two, so the register hand-over costs more than it saves. Off until it covers those paths.
 HOOKS = {}
 # blocks replaced by native code (w_hook): block -> where the microcode goes on when the native code returns 1
-NATIVE = {(0x0a84753a, 0x03e): 0x039, (0x0a84753a, 0x2c5): 0x039, (0x05eb38d0, 0x03e): 0x039, (0x05eb38d0, 0x281): 0x039,
+NATIVE = {(0x0a84753a, 0x03e): 0x039, (0x0a84753a, 0x2c5): 0x039, (0x0a84753a, 0x134): 0x2da, (0x0a84753a, 0x135): 0x2da, (0x0a84753a, 0x24f): 0x2da, (0x0a84753a, 0x283): 0x2da, (0x0a84753a, 0x284): 0x2da,      # world state modes in C (host/wpk.h)
+          (0x05eb38d0, 0x03e): 0x039, (0x05eb38d0, 0x281): 0x039,
           (0x81ffc7cd, 0x03e): 0x039, (0x81ffc7cd, 0x0b6): 0x039, (0x81ffc7cd, 0x36b): 0x039,
           (0x302e9340, 0x03e): 0x039, (0x302e9340, 0x0e7): 0x039, (0x302e9340, 0x3d2): 0x039,
           (0x229c5d3d, 0x03e): 0x039, (0x229c5d3d, 0x08f): 0x039, (0x229c5d3d, 0x2fa): 0x039,      # skinned, a colour a vertex (lv5; + fd0c0c3c: clipping, no culling)
-          (0xfd0c0c3c, 0x03e): 0x039, (0xfd0c0c3c, 0x09b): 0x039, (0xfd0c0c3c, 0x2bd): 0x039}      # 81ffc7cd: skinned strips for the GPU (vu1.c k_hook); 302e9340: the same program + clipping (entries 0x67 later)
+          (0xfd0c0c3c, 0x03e): 0x039, (0xfd0c0c3c, 0x09b): 0x039, (0xfd0c0c3c, 0x2bd): 0x039,
+          (0x1e56d13e, 0x02e): 0x029, (0x1e56d13e, 0x082): 0x029, (0x1e56d13e, 0x201): 0x029, (0x3f99ea14, 0x024): 0x01f, (0x3f99ea14, 0x19b): 0x01f,      # host/kpn.h: HUD / 2D / shadows / scarf, the mist
+          **{(h, b): 0x039 for h, r in ((0xbf94238b, 0x2b2), (0x72a7f8ed, 0x32b), (0x4a9d3dcb, 0x366), (0x2a690015, 0x369), (0xca421cac, 0x3a8), (0x6f16c1b3, 0x40b)) for b in (0x03e, r)},
+          (0x2a690015, 0x0ab): 0x039, (0x72a7f8ed, 0x08e): 0x039, (0x4a9d3dcb, 0x0aa): 0x039, (0xbf94238b, 0x07c): 0x039, (0xca421cac, 0x0ba): 0x039, (0x6f16c1b3, 0x0e9): 0x039,      # kps weighted modes (host/kpn.h kps_t .we)
+          # the family library in C (vu1.c lib_hook, host/wpk.h): init, header, modes, block ends; world pcs mapped to each image (d, +0x60)
+          **{(h, c - d + (0x60 if b and c >= 0x2b0 else 0) if c >= 0x3e else c): 0x039 for h, d, b in ((0x0a84753a, 0, 0), (0x05eb38d0, 0x44, 0), (0x81ffc7cd, -0x46, 1), (0x302e9340, -0xad, 1), (0x229c5d3d, 0x2b, 1),
+             (0xfd0c0c3c, 8, 0), (0xca421cac, -0x4e, 1), (0x72a7f8ed, 0x2f, 1), (0xbf94238b, 0x48, 0), (0x4a9d3dcb, -0xc, 1), (0x2a690015, -0xf, 1), (0x6f16c1b3, -0xb1, 1))
+             for c in (0x000, 0x035, 0x039, 0x134, 0x135, 0x24f, 0x262, 0x264, 0x267, 0x27c, 0x283, 0x284, 0x2c5, 0x2d4, 0x2da, 0x2e6)}}      # 81ffc7cd: skinned strips for the GPU (vu1.c k_hook); 302e9340: the same program + clipping (entries 0x67 later)
 # where a run ends when w_hook returns 2 (a strip halted for more data): the next MSCNT starts there and w_hook takes it up again
-NATIVE_END = {0x0a84753a: 0x2c5, 0x05eb38d0: 0x281, 0x81ffc7cd: 0x36b, 0x302e9340: 0x3d2, 0x229c5d3d: 0x2fa, 0xfd0c0c3c: 0x2bd}
+NATIVE_END = {0x0a84753a: 0x2c5, 0x05eb38d0: 0x281, 0x81ffc7cd: 0x36b, 0x302e9340: 0x3d2, 0x229c5d3d: 0x2fa, 0xfd0c0c3c: 0x2bd, 0x1e56d13e: 0x1c4, 0x3f99ea14: 0x164,
+              0xbf94238b: 0x27d, 0x72a7f8ed: 0x2f6, 0x4a9d3dcb: 0x331, 0x2a690015: 0x334, 0xca421cac: 0x373, 0x6f16c1b3: 0x3d6}
 # blocks replaced by s_hook: block -> the blocks it can hand back to (81ffc7cd: rigid skinning, host/skin.h)
 NATIVE2 = {(0x81ffc7cd, 0x04f): [0x0a4, 0x0ab], (0x05eb38d0, 0x050): [0x06d, 0x074]}      # 05eb38d0: the character loop (host/chr.h)
 def main():
     global NEON
     out = sys.argv[1]; args = sys.argv[2:]
-    if args[0] == '--neon': NEON = True; args = args[1:]
+    if args and args[0] == '--neon': NEON = True; args = args[1:]
     imgs = [Img(f) for f in args]
     o = ['/* generated by tools/vurec.py: VU1 microcode as C, one function per code image. */', '#include "../runtime/cpu.h"', '#include "vu.h"', 'int w_hook(u32 pc);', 'int s_hook(u32 pc);',
          *(['#include "vuhook.h"'] if NEON else []),

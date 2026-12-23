@@ -91,18 +91,47 @@ static u32 texel(u64 t, int x, int y) {
     int psm = BITS(t, 20, 6), cpsm = BITS(t, 51, 4), csa = BITS(t, 56, 5); u32 v = rd(BITS(t, 0, 14), BITS(t, 14, 6), psm, x, y);
     switch (psm) { case CT32: case Z32: return v; case CT24: case Z24: return x24(v); case CT16: case CT16S: case Z16: case Z16S: return x16(v); }
     v = clut[(csa * 16 + v) & 511]; return cpsm >= 2 ? x16(v) : cpsm == 1 ? x24(v) : v; }
+/* A whole texture as the drawing library wants it (texel(), alpha 0-128 stretched to 0-255). tex_slow is the reference; tex_fast goes a GS block at a
+   time with the palette converted once (T8 and T4; everything else falls back). Same result: TEXCHK=1 on the PC compares every texture used. */
+static u32 tex_a(u32 v) { u32 a = v >> 24; return v & 0xffffff | (a > 127 ? 255 : a * 2) << 24; }
+static void tex_slow(u64 t0, int tw, int th, u32 *o) { for (int y = 0; y < th; y++) for (int x = 0; x < tw; x++) o[y * tw + x] = tex_a(texel(t0, x, y)); }
+static int tex_fast(u64 t0, int tw, int th, u32 *o) {
+    int psm = BITS(t0, 20, 6), cpsm = BITS(t0, 51, 4), csa = BITS(t0, 56, 5); u32 bp = BITS(t0, 0, 14), bw = BITS(t0, 14, 6), pal[256];
+    if (psm != T8 && psm != T4 || tw < 32 || th < 16) return 0;
+    for (int i = 0; i < (psm == T8 ? 256 : 16); i++) { u32 v = clut[(csa * 16 + i) & 511]; pal[i] = tex_a(cpsm >= 2 ? x16(v) : cpsm == 1 ? x24(v) : v); }
+    if (psm == T8) for (int by = 0; by < th; by += 16) for (int bx = 0; bx < tw; bx += 16) { const u8 *s = (u8 *)vram + (badr(bp, bw, bx, by) & ~255u);
+        for (int y = 0; y < 16; y++) { u32 *d = o + (by + y) * tw + bx; for (int x = 0; x < 16; x++) d[x] = pal[s[c8[y][x]]]; } }
+    else for (int by = 0; by < th; by += 16) for (int bx = 0; bx < tw; bx += 32) { const u8 *s = (u8 *)vram + ((nadr(bp, bw, bx, by) & ~511u) >> 1);
+        for (int y = 0; y < 16; y++) { u32 *d = o + (by + y) * tw + bx; for (int x = 0; x < 32; x++) { u32 a = c4[y][x]; d[x] = pal[s[a >> 1] >> (a & 1) * 4 & 15]; } } }
+    return 1; }
+#ifndef __vita__
+static void tex_chk(u64 t0) {      /* TEXCHK=1: tex_fast against tex_slow, once a texture and palette */
+    static u64 seen[8192]; static u32 n, nf, bad; static u32 *a, *b; int tw = 1 << BITS(t0, 26, 4), th = 1 << BITS(t0, 30, 4); if (tw > 1024 || th > 1024) return;
+    u64 k = t0 & 0x1fffffffffffffffull; for (u32 i = 0; i < n; i++) if (seen[i] == k) return; if (n < 8192) seen[n++] = k;
+    if (!a) a = malloc(4 << 20), b = malloc(4 << 20); tex_slow(t0, tw, th, a); if (tex_fast(t0, tw, th, b)) { nf++; if (memcmp(a, b, tw * th * 4)) bad++; }
+    printf("TEXCHK: %u textures, %u by tex_fast, %u differ (last %dx%d format %d)\n", n, nf, bad, tw, th, BITS(t0, 20, 6)); }
+#endif
 static int wrap(int x, int n, int mode, int lo, int hi) { return mode == 0 ? x & (n - 1) : mode == 1 ? x < 0 ? 0 : x >= n ? n - 1 : x : mode == 2 ? x < lo ? lo : x > hi ? hi : x : (x & lo) | hi; }
 static int clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 /* PXSTAT=1 (PC): pixels written per kind of draw (primitive bits, texture base, blend), printed by gs_stats: what fills the picture */
-static struct { u64 k; u32 n, m, z; } pxh[512]; static u32 pxh_n;     /* m: pixels that left the frame buffer as it was (CT32 only) */
+static struct { u64 k; u32 n, m, z; } pxh[4096]; static u32 pxh_n;
+/* DRAWINV=1 (PC diag): what each drawing source hands the GS (primitives, pixels, image upload qw), printed by gs_stats. Sources (s): 0 a VU1
+   image by microcode (path 1), 1 w_hook strips, 2 gm meshes, 3 k_hook skin records (by the image loaded), 4 path 2 (VIF DIRECT), 5 path 3
+   (GIF DMA). With PXSTAT=1 the pixel kinds carry the source too (key bits 56-61). */
+static struct { u32 h, s; u64 runs, tri, spr, pix, img; } inv[64]; static int inv_n, inv_i = -1, inv_on = -1; static u32 inv_h, inv_ov;
+static int inv_at(u32 s, u32 h) { int i; for (i = 0; i < inv_n && (inv[i].s != s || inv[i].h != h); i++); if (i == inv_n && inv_n < 64) inv[inv_n].s = s, inv[inv_n++].h = h; return i < 64 ? i : 63; }
+static void inv_src(int path) { if (inv_on < 0) inv_on = getenv("DRAWINV") != 0; if (inv_on) inv_i = inv_ov ? inv_at(inv_ov, inv_h) : path ? inv_at(path + 3, 0) : inv_at(0, inv_h); }     /* m: pixels that left the frame buffer as it was (CT32 only) */
 static int pxstat(int cx) { u64 k = (u64)(prim & 0x7f) | (prim & 16 ? (u64)BITS(g[6 + cx], 0, 14) << 8 | (u64)BITS(g[6 + cx], 26, 8) << 24 : 0) | (prim & 64 ? (u64)(g[0x42 + cx] & 0xff) << 32 : 0)
-        | (prim & 16 ? (u64)BITS(g[6 + cx], 20, 6) << 40 : 0) | (u64)(g[0x47 + cx] & 0xf) << 48;     /* + texture format, alpha test (on, method) */
-    u32 h = (u32)(k * 0x9e3779b97f4a7c15ull >> 55); for (u32 i = 0; i < 512; i++, h = (h + 1) & 511) { if (pxh[h].n && pxh[h].k == k) { pxh[h].n++; return h; } if (!pxh[h].n) { pxh[h].k = k; pxh[h].n = 1; pxh_n++; return h; } } return -1; }
+        | (prim & 16 ? (u64)BITS(g[6 + cx], 20, 6) << 40 : 0) | (u64)(g[0x47 + cx] & 0xf) << 48 | (inv_i >= 0 ? (u64)inv_i << 56 : 0);     /* + texture format, alpha test (on, method) */
+    u32 h = (u32)(k * 0x9e3779b97f4a7c15ull >> 52); for (u32 i = 0; i < 4096; i++, h = (h + 1) & 4095) { if (pxh[h].n && pxh[h].k == k) { pxh[h].n++; return h; } if (!pxh[h].n) { pxh[h].k = k; pxh[h].n = 1; pxh_n++; return h; } } return -1; }
 static void pixel(int x, int y, u32 z, float s, float t, float q, const float *cf, float ff) {
-    int cx = prim >> 9 & 1; u64 fr = g[0x4c + cx], te = g[0x47 + cx], zb = g[0x4e + cx]; int c[4] = {cf[0], cf[1], cf[2], cf[3]}; stat_pix++;
+    int cx = prim >> 9 & 1; u64 fr = g[0x4c + cx], te = g[0x47 + cx], zb = g[0x4e + cx]; int c[4] = {cf[0], cf[1], cf[2], cf[3]}; stat_pix++; if (inv_i >= 0) inv[inv_i].pix++;
     int pxi = -1; { static int on = -1; if (on < 0) on = getenv("PXSTAT") != 0; if (on) pxi = pxstat(cx); }
     u32 fbp = BITS(fr, 0, 9) * 32, fbw = BITS(fr, 16, 6), fm = BITS(fr, 32, 32); int fpsm = BITS(fr, 24, 6), zpsm = BITS(zb, 24, 4) | 48; u32 zbp = BITS(zb, 0, 9) * 32;
     if (prim >> 4 & 1) { u64 t0 = g[6 + cx], cl = g[8 + cx]; int tw = 1 << BITS(t0, 26, 4), th = 1 << BITS(t0, 30, 4); float fu, fv;
+#ifndef __vita__
+        { static int on = -1; static u64 lt; if (on < 0) on = getenv("TEXCHK") != 0; if (on && lt != t0) lt = t0, tex_chk(t0); }
+#endif
         if (prim >> 8 & 1) fu = s / 16, fv = t / 16; else { fu = s / q * tw; fv = t / q * th; } if (!(fabsf(fu) < 1e6f)) fu = 0; if (!(fabsf(fv) < 1e6f)) fv = 0;
         int lin = BITS(g[0x14 + cx], 5, 1); if (lin) fu -= .5f, fv -= .5f; int iu = floorf(fu), iv = floorf(fv); float au = fu - iu, av = fv - iv; float acc[4] = {0};
         for (int k = 0; k < (lin ? 4 : 1); k++) { int X = wrap(iu + (k & 1), tw, BITS(cl, 0, 2), BITS(cl, 4, 10), BITS(cl, 14, 10)), Y = wrap(iv + (k >> 1), th, BITS(cl, 2, 2), BITS(cl, 24, 10), BITS(cl, 34, 10)); u32 tx = texel(t0, X, Y);
@@ -129,7 +158,7 @@ static void pixel(int x, int y, u32 z, float s, float t, float q, const float *c
 static void tri(V *a, V *b, V *c) {
     { extern int runno; static int lastrun = -1; if (getenv("RUNLOG") && runno != lastrun && curprog_ == 2) { lastrun = runno; int ox = BITS(g[0x18], 0, 16), oy = BITS(g[0x18], 32, 16); printf("run %d first tri at %d,%d\n", runno, (a->x - ox) >> 4, (a->y - oy) >> 4); } }
     if (getenv("CTXLOG")) { static u64 last[6]; int cx = prim >> 9 & 1; u64 now[6] = {g[0x4c + cx], g[0x18 + cx], g[0x40 + cx], g[0x47 + cx], g[0x4e + cx], prim}; if (memcmp(now, last, sizeof now)) { memcpy(last, now, sizeof now); printf("ctx prog %u frame %llx xyoff %llx scissor %llx test %llx zbuf %llx prim %llx  v %d,%d\n", curprog_, (unsigned long long)now[0], (unsigned long long)now[1], (unsigned long long)now[2], (unsigned long long)now[3], (unsigned long long)now[4], (unsigned long long)now[5], a->x >> 4, a->y >> 4); } }
-    int cx = prim >> 9 & 1; u64 of = g[0x18 + cx], sc = g[0x40 + cx]; int ox = BITS(of, 0, 16), oy = BITS(of, 32, 16); stat_tri++;
+    int cx = prim >> 9 & 1; u64 of = g[0x18 + cx], sc = g[0x40 + cx]; int ox = BITS(of, 0, 16), oy = BITS(of, 32, 16); stat_tri++; if (inv_i >= 0) inv[inv_i].tri++;
     { static int ml = -2; if (ml == -2) ml = getenv("MISTLOG") ? (int)strtol(getenv("MISTLOG"), 0, 16) : -1; static int n;     /* PC: one texture's triangles (MISTLOG=<tex base hex>), the first 400 */
       if (ml >= 0 && prim & 16 && BITS(g[6 + cx], 0, 14) == ml && n < 400) { n++; V *v[3] = {a, b, c}; printf("mist tri prim %03llx test %llx:", (unsigned long long)prim, (unsigned long long)g[0x47 + cx]); for (int i = 0; i < 3; i++) printf(" (%.1f,%.1f z%u st %.3f,%.3f q%.3f rgba %d,%d,%d,%d)", (v[i]->x - ox) / 16.f, (v[i]->y - oy) / 16.f, v[i]->z, v[i]->s, v[i]->t, v[i]->q, (int)v[i]->c[0], (int)v[i]->c[1], (int)v[i]->c[2], (int)v[i]->c[3]); printf("\n"); } }
     float X[3] = {(a->x - ox) / 16.f, (b->x - ox) / 16.f, (c->x - ox) / 16.f}, Y[3] = {(a->y - oy) / 16.f, (b->y - oy) / 16.f, (c->y - oy) / 16.f};
@@ -157,7 +186,7 @@ static void tri(V *a, V *b, V *c) {
         double z = 0; float s = 0, t = 0, q = 0, ff = 0, cc[4] = {0}; for (int k = 0; k < 3; k++) { z += (double)w[k] * p[k]->z; s += w[k] * (uvm ? p[k]->u : p[k]->s); t += w[k] * (uvm ? p[k]->v : p[k]->t); q += w[k] * p[k]->q; ff += w[k] * p[k]->f; for (int i = 0; i < 4; i++) cc[i] += w[k] * (gou ? p[k]->c[i] : c->c[i]); }
         for (int i = 0; i < 4; i++) cc[i] += .01f; pixel(x, y, z < 0 ? 0 : z > 4294967295. ? 0xffffffff : z, s, t, q, cc, ff + .01f); } }
 static void sprite(V *a, V *b) {
-    int cx = prim >> 9 & 1; u64 of = g[0x18 + cx], sc = g[0x40 + cx]; int ox = BITS(of, 0, 16), oy = BITS(of, 32, 16); stat_spr++; if (a->x == b->x || a->y == b->y) return;
+    int cx = prim >> 9 & 1; u64 of = g[0x18 + cx], sc = g[0x40 + cx]; int ox = BITS(of, 0, 16), oy = BITS(of, 32, 16); stat_spr++; if (inv_i >= 0) inv[inv_i].spr++; if (a->x == b->x || a->y == b->y) return;
     float xa = (a->x - ox) / 16.f, xb = (b->x - ox) / 16.f, ya = (a->y - oy) / 16.f, yb = (b->y - oy) / 16.f; float cc[4] = {b->c[0], b->c[1], b->c[2], b->c[3]};
     if (getenv("SPRLOG") && !(prim & 16)) { static u32 n; if (n++ < 400) printf("spr %u tri %u: (%.0f,%.0f)-(%.0f,%.0f) z %u frame %llx zbuf %llx test %llx col %d,%d,%d,%d prim %x\n", n, stat_tri, xa, ya, xb, yb, b->z, (unsigned long long)g[0x4c + cx], (unsigned long long)g[0x4e + cx], (unsigned long long)g[0x47 + cx], b->c[0], b->c[1], b->c[2], b->c[3], prim); }
     int x0 = ceilf(fminf(xa, xb)), x1 = ceilf(fmaxf(xa, xb)), y0 = ceilf(fminf(ya, yb)), y1 = ceilf(fmaxf(ya, yb)), uvm = prim >> 8 & 1;
@@ -189,7 +218,7 @@ static void vertex(u32 x, u32 y, u32 z, int kick) { u32 cw; memcpy(&cw, col, 4);
 /* transfers into (and within) GS memory */
 static struct { int x, y, on; u32 acc, nb; u64 reg; } tr;
 static void put(u32 v) { u64 p = g[0x51], r = g[0x52]; int w = BITS(r, 0, 12), h = BITS(r, 32, 12); if (!tr.on || tr.y >= h) { tr.on = 0; return; } u64 b = g[0x50]; wr(BITS(b, 32, 14), BITS(b, 48, 6), BITS(b, 56, 6), (tr.x + BITS(p, 32, 11)) & 2047, (tr.y + BITS(p, 48, 11)) & 2047, v); if (++tr.x >= w) tr.x = 0, tr.y++; }
-static void hwreg(u64 v) { if (!tr.on) return; int psm = BITS(g[0x50], 56, 6); static int part; stat_img++;
+static void hwreg(u64 v) { if (!tr.on) return; int psm = BITS(g[0x50], 56, 6); static int part; stat_img++; if (inv_i >= 0) inv[inv_i].img++;
     switch (psm) { case CT32: case Z32: put(v); put(v >> 32); break; case CT24: case Z24: for (int i = 0; i < 8; i++) { tr.acc |= (u32)(v >> i * 8 & 255) << tr.nb * 8; if (++tr.nb == 3) { put(tr.acc); tr.acc = tr.nb = 0; } } break;
     case T8: case T8H: for (int i = 0; i < 8; i++) put(v >> i * 8 & 255); break; case T4: case T4HL: case T4HH: for (int i = 0; i < 16; i++) put(v >> i * 4 & 15); break; default: for (int i = 0; i < 4; i++) put(v >> i * 16 & 0xffff); } }
 /* palette loads on TEX0/TEX2 writes: only the PC's pixel() reads clut[] after them. The Vita's texture_ (vgl.c) loads the palette itself before it
@@ -218,7 +247,7 @@ static void reg(int a, u64 v) {
 static struct Gif { u64 lo, hi; u32 loop, r; int eop; } gif[3];
 static u32 n_gifqw[3];
 static int gifqw(struct Gif *G, const u8 *b) {      /* returns 1 at the end of a packet */
-    u64 q[2]; memcpy(q, b, 16); n_gifqw[G - gif]++;
+    u64 q[2]; memcpy(q, b, 16); n_gifqw[G - gif]++; if (inv_on > 0 && !G->loop) inv_src(G - gif);
     if (!G->loop) { G->lo = q[0]; G->hi = q[1]; G->loop = q[0] & 0x7fff; G->r = 0; G->eop = q[0] >> 15 & 1; if (G->loop && q[0] >> 46 & 1 && !(q[0] >> 58 & 3)) reg(0, q[0] >> 47 & 0x7ff); if (G->loop) stq[2] = 1; return !G->loop && G->eop; }
     int fl = G->lo >> 58 & 3, nr = G->lo >> 60; if (!nr) nr = 16;
     if (fl >= 2) { reg(0x54, q[0]); reg(0x54, q[1]); G->loop--; }
@@ -236,7 +265,7 @@ static void (*gs_pre)(void);      /* PC: closes the skin record still being gath
 #endif
 static u32 gif_bulk(struct Gif *G, const u8 *b, u32 n) {
 #ifndef __vita__
-    if (gs_pre) gs_pre();
+    if (gs_pre) gs_pre(); inv_src(G - gif);
 #endif
     u32 i = 0;
     while (i < n) {
@@ -271,14 +300,19 @@ static void gif_all(struct Gif *G, const u8 *b, u32 n) { for (u32 i = 0; i < n; 
 #ifdef __vita__
 enum { J_VIF = 1, J_P1, J_P2, J_P3, J_FRAME, J_WRAP, J_WORLD, J_VIFP, J_STRIP, J_GM, J_SKIN, J_SKR, J_SKM };
 /* J_VIFP: a drawn VIF1 chain passed by pointer (one of 4 walker buffers; the VU thread frees it), so it is not copied a second time into the queue */
-typedef struct { const u8 *b; u32 n, k; } VifP; static volatile int cpool_busy[4], walk_busy;
+typedef struct { const u8 *b; u32 n, k, more; } VifP; static volatile int cpool_busy[4], walk_busy, pie_open[4];
 #include <psp2/kernel/threadmgr.h>
-typedef struct { u8 *b; u32 cap; volatile u32 head, tail; int gs, wk; volatile int *pm, *cm; void (*pre)(void); } Ring;     /* one producer, one consumer; head/tail count bytes.
-   gs: feeds the GS thread (else a VU1 thread); pm, cm: profile markers of the producer and consumer cores */
+typedef struct { u8 *b; u32 cap; volatile u32 head, tail; int gs, wk; volatile int *pm, *cm; void (*pre)(void); SceUID sg, sp; volatile int wg, wp; } Ring;     /* one producer, one consumer; head/tail count bytes.
+   gs: feeds the GS thread (else a VU1 thread); pm, cm: profile markers of the producer and consumer cores.
+   sg / sp: a waiting consumer (empty queue) / producer (full queue) sleeps on its semaphore and the other side wakes it (wg / wp: someone sleeps);
+   a 1 ms timeout backs this up. SEMA.txt (test) turns this on; default (sg = sp = 0): a 50 us sleep and look again, which batches the
+   records. Waking it for every record was slower on the Vita */
 typedef struct { u32 len, type, flag, pad; } Rec;                           /* a record: this header, then len bytes padded to 16 */
 static int nvu; void thr_add(SceUID t, const char *n); static u64 ptl[64][6]; static volatile u32 tl_g;      /* per picture: 0 game hands it over, 1 walker passes its end, 2 VU starts it, 3 VU ends it, 4 GS starts it, 5 GS has shown it */
 static volatile int inflight, vu_pending;      /* frames handed over but not shown yet; drawn VIF1 chains the VU1 core has not finished */ static u64 w_get[3], w_put[2], w_main;
 static u8 *ring_put_(Ring *r, int type, int flag, const void *d, u32 len, const void *d2, u32 len2);
+/* the GS thread is woken for a picture's end or this much waiting work, not for every small record (each wake is two system calls). SEMAKB.txt (test) */
+static u32 sema_kb = 16;
 /* h % cap without a divide (the A9 has none: % by a variable is a library call each record). Caps: 1, 4 MB (powers of two) and 6 MB = 3 << 21 */
 static inline u32 rpos(const Ring *r, u32 h) { return r->cap == 6u << 20 ? ((h >> 21) % 3u) << 21 | (h & 0x1fffff) : h & (r->cap - 1); }
 static u8 *ring_put(Ring *r, int type, int flag, const void *d, u32 len, const void *d2, u32 len2) { if (r->pre) r->pre();      /* pre: a record the producer is still gathering goes first (vu1.c k_send) */
@@ -288,16 +322,16 @@ static u8 *ring_put_(Ring *r, int type, int flag, const void *d, u32 len, const 
     for (;;) { u32 h = r->head, t = r->tail, pos = rpos(r, h), end = r->cap - pos;
         if (end < need) { if (r->cap - (h - t) >= end + need) { if (end >= 16) ((Rec *)(r->b + pos))->type = J_WRAP; __sync_synchronize(); r->head = h + end; continue; } }
         else if (r->cap - (h - t) >= need) { Rec *c = (Rec *)(r->b + pos); c->len = len + len2; c->type = type; c->flag = flag; if (len) memcpy(c + 1, d, len); if (len2) memcpy((u8 *)(c + 1) + len, d2, len2);
-            __sync_synchronize(); r->head = h + need; return (u8 *)(c + 1); }
-        { u64 t0 = now_us(); sceKernelDelayThread(50); w_put[r->gs] += now_us() - t0; } } }
+            __sync_synchronize(); r->head = h + need; if (r->sg) { __sync_synchronize(); if (r->wg && (!r->gs || type == J_FRAME || r->head - r->tail >= sema_kb << 10)) sceKernelSignalSema(r->sg, 1); } return (u8 *)(c + 1); }
+        { u64 t0 = now_us(); if (r->sp) { r->wp = 1; __sync_synchronize(); if (r->tail == t) { SceUInt to = 1000; sceKernelWaitSema(r->sp, 1, &to); } r->wp = 0; } else sceKernelDelayThread(50); w_put[r->gs] += now_us() - t0; } } }
 /* us spent waiting: [0] the VU1 core's queue, [1] the GS core's */
 static Rec *ring_get(Ring *r) { for (;;) { u32 h = r->head, t = r->tail; if (h != t) { __sync_synchronize(); u32 pos = rpos(r, t); Rec *c = (Rec *)(r->b + pos);
             if (r->cap - pos < 16 || c->type == J_WRAP) { r->tail = t + (r->cap - pos); continue; } return c; } u64 t0 = now_us();
 #ifdef PROF
             *r->cm = r->gs ? 19987 : 19985;
 #endif
-            sceKernelDelayThread(50); w_get[r->gs + 2 * r->wk] += now_us() - t0; } }
-static void ring_pop(Ring *r, Rec *c) { __sync_synchronize(); r->tail += 16 + ((c->len + 15) & ~15u); }
+            if (r->sg) { r->wg = 1; __sync_synchronize(); if (r->head == h) { SceUInt to = 1000; sceKernelWaitSema(r->sg, 1, &to); } r->wg = 0; } else sceKernelDelayThread(50); w_get[r->gs + 2 * r->wk] += now_us() - t0; } }
+static void ring_pop(Ring *r, Rec *c) { __sync_synchronize(); r->tail += 16 + ((c->len + 15) & ~15u); if (r->sp) { __sync_synchronize(); if (r->wp) sceKernelSignalSema(r->sp, 1); } }
 #endif
 /* ---- native world strips (vu1.c w_hook): triangles in view space, drawn without the world program. Record = WHdr + 3 WV per triangle.
    Screen position of a view-space point t, as the world program computes it: Q = c26 / t.z, X = k33.x + (t.x * k32.x) * Q, Y likewise,
@@ -334,17 +368,21 @@ static void w_draw(const WHdr *h, const WV *v) {
 #endif
 /* MPG cache: each distinct microcode upload the walker has seen, kept once. Reduced/drawn chains carry 0x4c (ours: MPG header + entry index)
    instead of the code, so the walker copies 4 bytes instead of the code into both chains and the VU threads copy from a warm entry.
-   Entries are never changed or freed (filled by the walker before the chain that names them is handed over). NOMPGC = old way. */
+   Entries are never changed or freed (filled by the walker before the chain that names them is handed over). NOMPGC: the code itself is copied. */
 /* ---- world meshes for the GPU ("gm"): the world program's strips, converted once while playing, then drawn from GPU memory ----
    The walker passes a batch of model data by guest address (ref_tag). The first time instance A draws one with the world program, w_hook also
    writes its vertices (GV, model space) and triangles into the pools below, and gm_done notes which VIF commands held only strip data. From
    then on vif() reads just the other commands (header, state lists: from guest memory, so changes there count), the microcode runs those, and
    w_hook hands the GS thread a range of the index pool. The vertex shader does the world program's vertex math (vgl.c gm_vsrc).
-   Pools are only ever appended to; a full pool is emptied by the GS thread (gm_reset_) while both instances draw the old way (gm_full).
+   Pools are only ever appended to; a full pool is emptied by the GS thread (gm_reset_) while both instances draw through the microcode (gm_full).
    NOGM.txt = off; PC: GM=1 (with DUAL=1 WNATIVE=1), GMCHK=1 compares all strip data at every use. */
 typedef struct { float p[3]; u8 c[4]; u16 uv[2]; } GV;      /* position, colour, UV (4.12) as the game stores them */
 typedef struct { u32 r, pc, a, nc, i0, ni, ret, aend, en, h800, restart; GV cv[2], ev[2]; } GmSeg;      /* one w_hook call: in which run of the packet (r), entry (block, address after TOP), nc carried vertices (cv), index range; how it ends: return value, address, strip state (en vertices, ev) */
-typedef struct { u32 addr, n, cat[8]; u64 chk[8]; int nseg, npc, nsk; struct { u32 o, n, r; } *pc, *sk; GmSeg *seg; } Gm;      /* one packet of model data (a DMA tag: many batches, each ended by MSCNT). pc: the pieces of the data that still run; sk: the skipped ones (offset, bytes) */
+/* a cached mesh's VIF commands decoded once per VU instance (vu1.c vpl_make / vpl_play): t 0 = V4-32 unpack (src: guest address, a: VU qw, rel: + TOPS,
+   n qws, st: step), 1 = any other unpack (its command at src, n bytes, run by vif()), 2 = MSCNT. ok: 0 not made yet, 1 made, 2 not possible */
+typedef struct { u32 src; u16 a, n; u8 t, rel, st, w_; } VOp;
+typedef struct { VOp *op; u32 n, mask; u8 ok, c_, w_, hasmask; } VPl;
+typedef struct { u32 addr, n, cat[8]; u64 chk[8]; int nseg, npc, nsk; struct { u32 o, n, r; } *pc, *sk; GmSeg *seg; VPl vpl[2]; } Gm;      /* one packet of model data (a DMA tag: many batches, each ended by MSCNT). pc: the pieces of the data that still run; sk: the skipped ones (offset, bytes) */
 enum { GM_TAB = 1024, GM_NV = 1 << 17, GM_NI = GM_NV * 4 };      /* 128 K vertices (2.6 MB) + 512 K indices (1 MB); indices are 16 bits, relative to a block of 64 K vertices (a mesh never spans two) */
 static u32 gm_cap;      /* GMCAP.txt n (test): the vertex pool counts as full at n vertices, so the reset (gm_reset_) happens within seconds */
 static Gm *volatile gm_tab[GM_TAB]; static GV *gm_v; static u16 *gm_i; static u32 gm_nv, gm_ni, gm_nm; static volatile int gm_full; static u32 gm_hits, gm_lazy, gm_stale, gm_bad;
@@ -394,7 +432,7 @@ typedef struct { u32 g, i0, i1; } KmPc;      /* a call's triangles: pool indices
 typedef struct { s16 slot; u16 g; SV v; } KmSt;      /* a vertex cache store: the vertex, its matrix indices in group g */
 typedef struct { u16 r, pc, a, ksn0, hdr, vi1, vi2, w30; u32 s0, s1, p0, p1, t0, t1; u8 ret, en, active, mode, h800, hset, chained; u16 evg[2]; SV ev[2]; } KmCall;      /* one k_hook call: run, entry, address after TOP, strip vertices in; its sources, pieces, stores; how it ends */
 typedef struct Km { u32 addr, n, cat[8]; u64 chk[8]; int bad, tries, npre, ci; u32 epoch; struct Km *pre[8]; u32 nc, ns, ng, ntp, nst, ndp, nsk; KmCall *call; KmSrc *src; KmGrp *grp; u16 *gmap; KmPc *tp; KmSt *st;
-    struct { u32 o, n; } *dp; struct { u32 o, n, r, ucl; } *sk; float (*live[2])[16]; } Km;      /* pre: the packets just before it whose vertex cache stores it uses, newest first; dp: data pieces still run; sk: skipped unpacks; live: each instance's matrices, by source */
+    struct { u32 o, n; } *dp; struct { u32 o, n, r, ucl; } *sk; float (*live[2])[16]; VPl vpl[2]; } Km;      /* pre: the packets just before it whose vertex cache stores it uses, newest first; dp: data pieces still run; sk: skipped unpacks; live: each instance's matrices, by source */
 static Km *km_lastc;      /* the packet converted last: the next one may go on where it ends (KmGrp.mb) */
 static SV *km_v; static u16 *km_i; static u32 km_nv, km_ni, km_nk, km_nbad, km_hits, km_fall, km_dep, km_stale, km_alias; static volatile int km_full; static volatile u32 km_epoch; static Km *volatile km_tab[KM_TAB];
 static u32 km_slot(u32 a) { return (a >> 4) * 2654435761u >> 22; }
@@ -409,7 +447,7 @@ static void be_skm(const SmR *r, const float *M);
 /* skinned records drawn straight from GPU memory (J_SKR, vu1.c k_ring): each VU instance gathers records with the same header into one (up to
    64 matrices) and writes its vertices and indices into its own ring of two mapped GL buffers (vgl.c sk_init). The record carries the header,
    where the data lies and the matrices. The GS thread notes how far it has drawn; a range is written again only after 4 more pictures have been
-   shown (sk_fv/sk_fi), by then the GPU is done with it. A full ring: the record goes the old way (J_SKIN). NOSKR.txt = always the old way. */
+   shown (sk_fv/sk_fi), by then the GPU is done with it. A full ring: the record goes as J_SKIN. NOSKR.txt = always J_SKIN. */
 enum { SKR_NV = 1 << 16, SKR_NI = 1 << 18, SKP_NV = 4096, SKP_NI = 3 * SKP_NV, SKP_NM = 64 };      /* ring sizes: powers of 2 (heads count up and wrap) */
 typedef struct { SkHdr h; u32 inst, v0, i0, vend, iend; } SkR;      /* then h.nm matrices */
 static SV *sk_rv[2]; static u16 *sk_ri[2]; static volatile u32 sk_fv[2], sk_fi[2]; static u32 sk_nskr, sk_rfull, sk_kcmp, sk_kmerge;
@@ -478,13 +516,38 @@ static Ring *QV[2] = {&qv, &qv_b}, *QG[2] = {&qg, &qg_b}; static int nvu = 1, sl
 typedef struct { u8 *b; u32 n, cap; } Buf; static Buf cb, cb2, rb;      /* the VIF1 chain being built; a GIF (PATH3) chain; the reduced copy for the other instance */
 static u8 *gp(u32 a) { return a >> 31 || a >> 28 == 7 ? spr + (a & 0x3ff0) : M + (a & (RAM - 16)); }
 u64 gs_walk_us, walk_st[2][3];      /* VIF1 chains [reduced, full]: count, us walking, bytes kept */
-static void add_raw(Buf *o, const void *s, u32 n) { if (o->n + n > o->cap) o->b = realloc(o->b, o->cap = (o->n + n) * 2); u8 *d = o->b + o->n; const u8 *c = s;
+/* Pieces: a drawn chain goes to its VU1 thread in parts while the walker is still reading the rest, so the VU work does not wait for the whole walk.
+   Parts lie one after the other in the same buffer and end between two commands (rs.skip and rs.copy both 0). pie: bytes a part, 0 = off
+   (PIECES.txt = KB); pie_at: how much of the chain has gone out; pie_open: parts the VU1 thread has not finished, per buffer. */
+static Buf *redfull; static int cpool_k; static u32 pie, pie_at; static volatile int pie_open[4];
+static void pie_wait(const Buf *o) {      /* the buffer is about to move: not while a part of it is being read */
+#ifdef __vita__
+    if (o == redfull && pie_at) while (pie_open[cpool_k]) sceKernelDelayThread(50);
+#endif
+}
+static void add_raw(Buf *o, const void *s, u32 n) { if (o->n + n > o->cap) pie_wait(o), o->b = realloc(o->b, o->cap = (o->n + n) * 2); u8 *d = o->b + o->n; const u8 *c = s;
     if (n == 8) memcpy(d, c, 8); else if (n <= 128 && !(n & 15)) for (u32 i = 0; i < n; i += 16) memcpy(d + i, c + i, 16); else memcpy(d, c, n);      /* fixed sizes inline (a drawn chain: ~2400 8-byte tag words, most data 1-8 qw) */
     o->n += n; }
 /* a VIF1 chain for a frame that is not drawn: keep everything but the unpacks and their data (nothing will read them), straight from the chain */
 static struct { u32 skip, copy, cl, wl; } rs = {0, 0, 1, 1}; u64 wc[4], walk_tags;      /* walk counters (REDTEST print): add calls, red_feed commands, per-qw fallback adds */
-static u32 vpm[0x1000]; static u8 vpm_ok[0x800]; static u16 vpm_id[0x800];      /* what the VU1 instances' code memory holds, as far as the reduced chains show; vpm_ok per pair */
+static u32 vpm_[2][0x1000]; static u8 vpm_ok_[2][0x800]; static u16 vpm_id_[2][0x800]; static int mir;
+#define vpm vpm_[mir]
+#define vpm_ok vpm_ok_[mir]
+#define vpm_id vpm_id_[mir]
+           /* what the VU1 instances' code memory holds, as far as the reduced chains show; vpm_ok per pair */
 static void vpm_forget(void) { memset(vpm_ok, 0, sizeof vpm_ok); memset(vpm_id, 0, sizeof vpm_id); }      /* a chain went out without passing through here */
+/* solo: the game's chains set everything they use on the VU1 / VIF side (microcode, STCYCL, BASE / OFFSET, registers, data): nothing is left over
+   from the chain before (checked on the PC with SCRAMBLE=95, all areas and menus). So the instance that does not draw a picture needs none of
+   its chain: no reduced copy is made for it, and each instance's code memory has its own mirror (mir). A chain that is not drawn at all
+   only leaves its DIRECT data (rs_di: GS registers, textures). NOSOLO.txt = off. PC: SOLO=1 (with DUAL=1) keeps two code
+   memories and VIF states and swaps them per picture (vu1.c solo_swap), as the two instances have them. */
+static int rs_di; static Buf rnull;      /* rnull: the reduced copy's place when nobody wants it */
+#ifdef __vita__
+static int solo_on(void) { static int d = -1; if (d < 0) { d = !cfg("NOSOLO") && !cfg("NODUAL") && nvu == 2; printf("-- VU1 instances: %s\n", d ? "each its own chains only (solo)" : "with shadow chains"); } return d && threaded; }
+#else
+static int solo_on(void) { static int d = -1; if (d < 0) d = getenv("SOLO") != 0; return d; } static int slot; static void solo_swap(int to);
+#endif
+static inline void ro(Buf *o, const void *s, u32 n) { if (o) add_raw(o, s, n); }
 static int dual_off, gs_nogo; static Buf *dualcmp_ex;
 #ifdef __vita__
 static int dual_on(void) { static int d = -1; if (d < 0) d = !cfg("NODUAL"); return d && threaded && nvu == 2 && !dual_off; }      /* NODUAL.txt: the old two-pass way */
@@ -516,17 +579,18 @@ static u64 rh_n[128], rh_tot, rh_lite, rh_tags;      /* REDHIST=1 (PC diag): wha
 static void rh_print(void) { printf("-- REDHIST: %llu tags, %llu lite-skipped, %llu commands parsed:", (unsigned long long)rh_tags, (unsigned long long)rh_lite, (unsigned long long)rh_tot);
     for (int c = 0; c < 128; c++) if (rh_n[c] * 200 >= rh_tot) printf(" %02x:%llu", c, (unsigned long long)rh_n[c]); printf("\n"); memset(rh_n, 0, sizeof rh_n); rh_tot = rh_lite = rh_tags = 0; }
 #endif
-static void red_feed(Buf *o, const u8 *s, u32 n) { Buf *f = redfull;
+static void red_feed(Buf *o, const u8 *s, u32 n) { Buf *f = redfull; if (o == &rnull) o = 0; const int di = rs_di;
     while (n) {
         if (rs.skip) { u32 k = rs.skip < n ? rs.skip : n; if (f) add_raw(f, s, k); rs.skip -= k; s += k; n -= k; continue; }
-        if (rs.copy) { u32 k = rs.copy < n ? rs.copy : n; add_raw(o, s, k); if (f) add_raw(f, s, k); rs.copy -= k; s += k; n -= k; continue; }
-        if (n < 4) { add_raw(o, s, n); if (f) add_raw(f, s, n); return; }
+        if (rs.copy) { u32 k = rs.copy < n ? rs.copy : n; ro(o, s, k); if (f) add_raw(f, s, k); rs.copy -= k; s += k; n -= k; continue; }
+        if (n < 4) { if (!di) ro(o, s, n); if (f) add_raw(f, s, n); return; }
         u32 w; memcpy(&w, s, 4); u32 cmd = w >> 24 & 0x7f, num = w >> 16 & 255, imm = w & 0xffff; wc[1]++;
 #ifndef __vita__
         rh_n[cmd]++; rh_tot++;      /* REDHIST (PC diag): commands red_feed parses, by command */
 #endif
         if (cmd >= 0x60) { int vn = cmd >> 2 & 3, vl = cmd & 3; u32 k = num ? num : 256, es = vl == 3 ? 2 : (4 >> vl) * (vn + 1);
             u32 nr = rs.cl >= rs.wl ? k : k / rs.wl * rs.cl + (k % rs.wl < rs.cl ? k % rs.wl : rs.cl); rs.skip = 4 + ((nr * es + 3) & ~3u); continue; }
+        if (cmd == 0x4d || cmd == 0x49) { static const u32 st[2] = {0x01000101, 0x17000000}; if (!di) ro(o, st, 8); if (f) add_raw(f, s, 4); rs.skip = cmd == 0x49 ? 16 : (w & 0xffff) * 16; s += 4; n -= 4; continue; }      /* our records (kfbody.h): the shadow instance gets what the packet does to its state, STCYCL + MSCNT */
 #define RED_ONEW(c) ((c) < 0x60 && (c) != 0x20 && (c) != 0x30 && (c) != 0x31 && (c) != 0x4a && (c) != 0x50 && (c) != 0x51)
         if (RED_ONEW(cmd)) {      /* a run of one-word commands (NOP, FLUSHE, MSCAL, BASE...: ~70% of what reaches here) goes out in one copy */
             u32 r = 0; for (;;) { if (cmd == 1) { rs.cl = imm & 255; rs.wl = imm >> 8; if (!rs.wl) rs.wl = 1; } r += 4;
@@ -535,8 +599,9 @@ static void red_feed(Buf *o, const u8 *s, u32 n) { Buf *f = redfull;
                 rh_n[cmd]++; rh_tot++;
 #endif
             }
-            add_raw(o, s, r); if (f) add_raw(f, s, r); s += r; n -= r; continue; }
+            if (!di) ro(o, s, r); if (f) add_raw(f, s, r); s += r; n -= r; continue; }
 #undef RED_ONEW
+        if (di && (cmd == 0x4a || cmd == 0x20 || cmd == 0x30 || cmd == 0x31)) { rs.skip = cmd == 0x20 ? 8 : cmd == 0x4a ? 4 + (num ? num : 256) * 8 : 20; continue; }
         if (cmd == 0x4a) { u32 n8 = num ? num : 256, k = n8 * 8, a0 = imm * 2 & 0xfff, whole = n >= 4 + k && a0 + n8 * 2 <= 0x1000;
             if (whole && mpgc_on()) {      /* 0x4c: the code goes by cache entry; vpm_id says which entry each code pair of both instances came from */
                 u32 e = mpk_find(s + 4, w, k); if (e == ~0u) for (e = 0; e < nmpgc && !(mpgc[e].imm == imm && mpgc[e].n8 == n8 && mpg_same(&mpgc[e], s + 4, k)); e++);      /* few entries share an address and size */
@@ -548,10 +613,10 @@ static void red_feed(Buf *o, const u8 *s, u32 n) { Buf *f = redfull;
                       uint32x2_t h = vorr_u32(vreinterpret_u32_u16(vget_low_u16(dv)), vreinterpret_u32_u16(vget_high_u16(dv))); df = vget_lane_u32(h, 0) | vget_lane_u32(h, 1); }
 #endif
                     for (; i < n8; i++) { df |= id[i] ^ (e + 1); id[i] = e + 1; } int same = !df; memset(&vpm_ok[imm], 0, n8);
-                    u32 w2[2] = {(w & 0x80ffffff) | (same ? 0x4b000000 : 0x4c000000), e}; u32 nb = same ? 4 : 8; add_raw(o, w2, nb); if (f) add_raw(f, w2, nb); s += 4 + k; n -= 4 + k; continue; } }
-            for (u32 i = 0; i < n8; i++) vpm_id[(imm + i) & 0x7ff] = 0;      /* the old way (NOMPGC, cache full, or code split over two tags): the code goes along; vpm mirrors it */
+                    u32 w2[2] = {(w & 0x80ffffff) | (same ? 0x4b000000 : 0x4c000000), e}; u32 nb = same ? 4 : 8; ro(o, w2, nb); if (f) add_raw(f, w2, nb); s += 4 + k; n -= 4 + k; continue; } }
+            for (u32 i = 0; i < n8; i++) vpm_id[(imm + i) & 0x7ff] = 0;      /* not cached (NOMPGC, cache full, or code split over two tags): the code goes along; vpm mirrors it */
             if (whole) { int same = 1; for (u32 i = 0; same && i < n8; i++) same = vpm_ok[imm + i];
-                if (same && !memcmp(&vpm[a0], s + 4, k)) { u32 w2 = (w & 0x80ffffff) | 0x4b000000; add_raw(o, &w2, 4); if (f) add_raw(f, &w2, 4); s += 4 + k; n -= 4 + k; continue; }
+                if (same && !memcmp(&vpm[a0], s + 4, k)) { u32 w2 = (w & 0x80ffffff) | 0x4b000000; ro(o, &w2, 4); if (f) add_raw(f, &w2, 4); s += 4 + k; n -= 4 + k; continue; }
                 for (u32 i = 0; i < n8; i++) { memcpy(&vpm[a0 + i * 2], s + 4 + i * 8, 8); vpm_ok[imm + i] = 1; } }
             else for (u32 i = 0; i < n8; i++) vpm_ok[(imm + i) & 0x7ff] = 0; }
         rs.copy = cmd == 0x20 ? 8 : cmd == 0x30 || cmd == 0x31 ? 20 : cmd == 0x4a ? 4 + (num ? num : 256) * 8 : cmd == 0x50 || cmd == 0x51 ? 4 + (imm ? imm : 65536) * 16 : 4; } }
@@ -562,6 +627,10 @@ static void red_feed(Buf *o, const u8 *s, u32 n) { Buf *f = redfull;
 static int lite_skip(const u32 *t, const u8 *data, u32 q) {
     if (rs.skip || rs.copy) return 0;
     u32 w0 = t[2], w1 = t[3]; int c0 = w0 >> 24 & 0x7f, c1 = w1 >> 24 & 0x7f;
+    if (solo_on()) {      /* nobody wants the reduced copy: only microcode uploads and STCYCL still have to be read */
+        if (!q && c0 < 0x20 && c1 < 0x20 && c0 != 1 && c1 != 1) return 1;
+        if (!rs_di && !w0 && (c1 == 0x50 || c1 == 0x51) && (w1 & 0xffff) == q && q) return 2; }      /* a DIRECT and all of its data: copied as it is, never by reference */
+    if (!w0 && (c1 == 0x49 || c1 == 0x4d)) { rs.cl = rs.wl = 1; return 1; }      /* our model records (kfbody.h NATREC): like the packets they replace, nothing for the shadow instance */
     #define BATCHW(c) ((c) == 0 || (c) == 1 || (c) == 0x17)
     if (c1 >= 0x60 && BATCHW(c0)) { u32 cl = rs.cl, wl = rs.wl; if (c0 == 1) { cl = w0 & 255; wl = w0 >> 8 & 255; if (!wl) wl = 1; }
         u32 num = w1 >> 16 & 255, k = num ? num : 256; int vn = c1 >> 2 & 3, vl = c1 & 3; u32 es = vl == 3 ? 2 : (4 >> vl) * (vn + 1);
@@ -603,21 +672,57 @@ static void gs_run(int ch, const u8 *b, u32 n, int draw);
 static int drew;      /* a VIF1 chain was drawn since the last frame end: only then is there a new picture */
 /* read a DMA transfer (and its chain) into a buffer and pass it on. Vita: VIF1 chains are read by the walker thread, GIF ones by the game core */
 int vr_hook = 1; u32 vr_hook_n, vr_hook_c;
+/* State blocks: before nearly every object the game sends the same tables again (24 qw to VU qw 0x20, 48 qw to 0x50; PC lv8 a3: 9479 qw a picture,
+   84% equal to what VU memory holds). An upload equal to the last one to that place in this chain becomes its first VIF word + NOP.
+   sb: absolute unpacks of this chain still whole in VU memory (place, qws, guest address). SBCHK=1 (PC): the upload is replaced by a check
+   that VU memory really holds it (vu1.c 0x47). Not below qw 0x20: the programs keep counters there. NOSB = send all. */
+static struct { u32 a, n, src; } sb[4]; static int sb_on = -1, sb_chk; static u32 sb_hit, sb_qw;
+static int sb_same(Buf *o, const u32 *t, u32 src, u32 q) {
+    const u32 w1 = t[3], c1 = w1 >> 24 & 0x7f; if (c1 < 0x60 || w1 & 0x8000 || !q) return 0;
+    if (sb_on < 0) { sb_on = !cfg("NOSB"); sb_chk = cfg("SBCHK") != 0; } if (!sb_on) return 0;
+    const u32 a = w1 & 0x3ff, k = w1 >> 16 & 255 ? w1 >> 16 & 255 : 256, ext = rs.cl > rs.wl ? k * rs.cl : k; int at = -1;
+    if (c1 == 0x6c && rs.cl == rs.wl && k == q && !(src >> 28)) for (int i = 0; i < 4; i++) if (sb[i].n == q && sb[i].a == a) at = i;
+    if (at >= 0 && (sb[at].src == src || !memcmp(gp(src), gp(sb[at].src), q * 16))) { u32 w[4] = {t[2], 0, src, w1}; if (sb_chk) w[1] = 0x47000000; add_raw(o, w, sb_chk ? 16 : 8); sb_hit++; sb_qw += q; return 1; }
+    for (int i = 0; i < 4; i++) if (sb[i].n && (a + ext > 0x400 || a < sb[i].a + sb[i].n && sb[i].a < a + ext)) sb[i].n = 0;      /* written over */
+    if (c1 == 0x6c && rs.cl == rs.wl && k == q && q >= 16 && a >= 0x20 && !(src >> 28) && a + q <= 0x400) { int i = 0; while (i < 3 && sb[i].n) i++; sb[i].a = a; sb[i].n = q; sb[i].src = src; }
+    return 0; }
+#ifdef __vita__
+#define PIE_KB 16
+#else
+#define PIE_KB 0
+#endif
+static void pie_send(const u8 *b, u32 n, int more);
+static inline void pie_cut(void) { if (pie && redfull && redfull->n - pie_at >= pie && !rs.skip && !rs.copy) { u32 a = pie_at; pie_at = redfull->n; pie_send(redfull->b + a, pie_at - a, 1); } }
+/* one DMA tag as the walk loop in gs_dma_ handles it (src: the guest address of its data, d: the data) */
+static void walk_one(Buf *o, int red, int tte, const u32 *t, u32 src, const u8 *d, u32 q) {
+    int sk = red && tte && lite ? lite_skip(t, d, q) : 0; Buf *o2 = o; int r2 = red; if (sk) { wc[3]++; o2 = redfull; r2 = 0; if (o2 && src && sk != 2 && (sb_same(o2, t, src, q) || ref_tag(o2, t, src, q))) o2 = 0; }
+    if (!o2) return; if (tte && (r2 || t[2] | t[3])) add(o2, r2, &t[2], 8);      /* (two NOPs: left out) */
+    if (!src || (src >> 31 || src >> 28 == 7 ? (src & 0x3ff0) + q * 16 <= 0x4000 : (src & (RAM - 16)) + q * 16 <= RAM)) add(o2, r2, d, q * 16); else for (u32 i = 0; i < q; i++) wc[2]++, add(o2, r2, gp(src + i * 16), 16); }
+/* an object record (host/kfbody.h NATREC=3: VIF 0x48, qw = arena offset, items): one body's packets (each as the 0x49 marker it replaces)
+   and the static chains it calls, walked here as if the store buffer had held the call tags */
+static void walk_obj(Buf *o, int red, int tte, const u8 *d) {
+    u32 r[2]; memcpy(r, d, 8); const u32 *it = (const u32 *)(kb_arena + r[0] + 16);
+    for (u32 i = 0; i < r[1]; i++, it += 4) { pie_cut();
+        if (it[0] == 1) { const u32 t[4] = {0x10000001, 0, 0, 0x49000001}, q[4] = {it[1], it[2], 0, 0}; walk_one(o, red, tte, t, 0, (const u8 *)q, 1); n_tags++; continue; }
+        u32 a = it[1], st[8]; int sp = 0;
+        for (int n = 0; n < 20000; n++) { u32 t[4]; memcpy(t, gp(a), 16); u32 q = t[0] & 0xffff, id = t[0] >> 28 & 7, src = id == 0 || id == 3 || id == 4 ? t[1] : a + 16;
+            walk_one(o, red, tte, t, src, gp(src), q); n_tags++; walk_tags++; n_tagq += q;
+            if (id == 0 || id == 7) break; if (id == 1) a += 16 + q * 16; else if (id == 2) a = t[1]; else if (id == 3 || id == 4) a += 16; else if (id == 5) { if (sp < 8) st[sp++] = a + 16 + q * 16; a = t[1]; } else { if (!sp) break; a = st[--sp]; } } } }
 static void gs_dma_(int ch, u32 chcr, u32 madr, u32 qwc, u32 tadr, int draw) {
     static int once; if (!once++) tables(), fl[0].at = 1;
     if (lite < 0) { lite = 1;
         { const char *v = cfg("GMCAP"); gm_cap = v ? (u32)atoi(v) : 0; if (gm_cap) printf("-- GMCAP: world mesh pool full at %u vertices (test)\n", gm_cap); }
 #ifdef __vita__
         FILE *f = fopen("ux0:data/shinobi/NOLITE.txt", "rb"); if (f) lite = 0, fclose(f);
-        f = fopen("ux0:data/shinobi/NOHOOK.txt", "rb"); if (f) vr_hook = 0, fclose(f);     /* hand-written VU1 blocks off (host/vuhook.h) */
+        f = fopen("ux0:data/shinobi/NOHOOK.txt", "rb"); if (f) vr_hook = 0, fclose(f);     /* our own VU1 blocks off (host/vuhook.h) */
 #else
         if (getenv("NOLITE")) lite = 0;
 #endif
     }
-    Buf *o = ch == 1 ? &cb : &cb2; int red = ch == 1 && !draw && (threaded || getenv("REDTEST")); o->n = 0; if (ch == 1) redfull = 0, cpool_k = -1;      /* redfull, cpool_k: VIF1 walks only (GIF transfers are read on the game core at the same time) */
+    Buf *o = ch == 1 ? &cb : &cb2; int red = ch == 1 && !draw && (threaded || getenv("REDTEST")); o->n = 0; if (ch == 1) memset(sb, 0, sizeof sb), pie = pie_at = 0, redfull = 0, cpool_k = -1, mir = solo_on() ? slot : 0, rs_di = red && solo_on();      /* redfull, cpool_k: VIF1 walks only (GIF transfers are read on the game core at the same time) */
     if (ch == 1 && draw && dual_on()) {
 #ifndef __vita__
-        if (getenv("DUALCMP")) { static Buf ex; static u32 vs[0x1000]; static u8 vo[0x800]; static u16 vd[0x800]; u32 cl0 = rs.cl, wl0 = rs.wl; memcpy(vs, vpm, sizeof vs); memcpy(vo, vpm_ok, sizeof vo); memcpy(vd, vpm_id, sizeof vd);     /* the old way: whole chain, then reduced in a second pass */
+        if (getenv("DUALCMP")) { static Buf ex; static u32 vs[0x1000]; static u8 vo[0x800]; static u16 vd[0x800]; u32 cl0 = rs.cl, wl0 = rs.wl; memcpy(vs, vpm, sizeof vs); memcpy(vo, vpm_ok, sizeof vo); memcpy(vd, vpm_id, sizeof vd);     /* the same in two passes: the whole chain, then reduced */
             dual_off = 1; gs_nogo = 1; gs_dma_(ch, chcr, madr, qwc, tadr, draw); dual_off = 0; gs_nogo = 0; ex.n = 0; rs.skip = rs.copy = 0; red_feed(&ex, cb.b, cb.n);
             rs.cl = cl0; rs.wl = wl0; memcpy(vpm, vs, sizeof vs); memcpy(vpm_ok, vo, sizeof vo); memcpy(vpm_id, vd, sizeof vd); dualcmp_ex = &ex; }
 #endif
@@ -626,7 +731,8 @@ static void gs_dma_(int ch, u32 chcr, u32 madr, u32 qwc, u32 tadr, int draw) {
         while (cpool_busy[cpi]) sceKernelDelayThread(50);
 #endif
        
-        memset(ref_pg[cpi], 0, sizeof ref_pg[cpi]); redfull = &cpool[cpi]; redfull->n = 0; rb.n = 0; o = &rb; red = 1; rs.skip = rs.copy = 0; }      /* one pass: full chain into cb, reduced copy for the other instance into rb */ if (ch == 1) rs.skip = rs.copy = 0;      /* rs belongs to the VIF1 walker: GIF transfers are read on the game core at the same time */
+        memset(ref_pg[cpi], 0, sizeof ref_pg[cpi]); redfull = &cpool[cpi]; redfull->n = 0; rb.n = 0; o = solo_on() ? &rnull : &rb; red = 1; rs.skip = rs.copy = 0;
+        static int kb = -1; if (kb < 0) { const char *v = cfg("PIECES"); kb = v ? atoi(v) : PIE_KB; printf("-- PIECES: %d KB\n", kb); } pie = solo_on() ? kb << 10 : 0; }      /* one pass: full chain into cb, reduced copy for the other instance into rb */ if (ch == 1) rs.skip = rs.copy = 0;      /* rs belongs to the VIF1 walker: GIF transfers are read on the game core at the same time */
 #ifndef __vita__
     if (red && !redfull && lite && getenv("LITECMP")) { static Buf ex; static u32 nsame, ndiff; u32 cl0 = rs.cl, wl0 = rs.wl; lite = 0; gs_dma_(ch, chcr, madr, qwc, tadr, draw); lite = 1;     /* the exact reduction, for comparison */
         if (ex.cap < cb.n) ex.b = realloc(ex.b, ex.cap = cb.n); memcpy(ex.b, cb.b, ex.n = cb.n); rs.cl = cl0; rs.wl = wl0; o->n = 0; rs.skip = rs.copy = 0; lite_cmp_ex = &ex; lite_cmp_n = &nsame; lite_cmp_d = &ndiff; }
@@ -634,19 +740,20 @@ static void gs_dma_(int ch, u32 chcr, u32 madr, u32 qwc, u32 tadr, int draw) {
     TBEGM(*(threaded && ch == 1 ? &g_cur2 : &g_cur), 8); u64 tw0 = now_us(); int tte = chcr >> 6 & 1 && ch == 1;
     if (qwc) add(o, red, gp(madr), qwc * 16);
     static int wpf = -1; if (wpf < 0) wpf = !cfg("NOWPF");
-    if ((chcr >> 2 & 3) == 1) { u32 a = tadr, st[8]; int sp = 0; for (int n = 0; n < 200000; n++) { u32 t[4]; memcpy(t, gp(a), 16); u32 q = t[0] & 0xffff, id = t[0] >> 28 & 7; u32 src = id == 0 || id == 3 || id == 4 ? t[1] : a + 16;
-            if (wpf) { u32 na = id == 1 ? a + 16 + q * 16 : id == 2 || id == 5 ? t[1] : a + 16; __builtin_prefetch(gp(na)); }      /* wpf: the next tag's line is fetched while this one is handled (NOWPF.txt = off) */ int sk = red && tte && lite && lite_skip(t, gp(src), q);
+    if ((chcr >> 2 & 3) == 1) { u32 a = tadr, st[8]; int sp = 0; for (int n = 0; n < 200000; n++) { if (ch == 1) pie_cut(); u32 t[4]; memcpy(t, gp(a), 16); u32 q = t[0] & 0xffff, id = t[0] >> 28 & 7; u32 src = id == 0 || id == 3 || id == 4 ? t[1] : a + 16;
+            if (wpf) { u32 na = id == 1 ? a + 16 + q * 16 : id == 2 || id == 5 ? t[1] : a + 16; __builtin_prefetch(gp(na)); }      /* wpf: the next tag's line is fetched while this one is handled (NOWPF.txt = off) */ if (id == 1 && q == 1 && !t[2] && t[3] == 0x48000001u && kb_arena) { walk_obj(o, red, tte, gp(src)); n_tags++; walk_tags++; a += 32; continue; }      /* an object record (kfbody.h NATREC=3) */
+            int sk = red && tte && lite ? lite_skip(t, gp(src), q) : 0;
 #ifndef __vita__
-            if (red && ch == 1) { rh_tags++; rh_lite += sk; }
+            if (red && ch == 1) { rh_tags++; rh_lite += sk != 0; }
 #endif
- Buf *o2 = o; int r2 = red; if (sk) { wc[3]++; o2 = redfull; r2 = 0; if (o2 && ref_tag(o2, t, src, q)) o2 = 0; }
+ Buf *o2 = o; int r2 = red; if (sk) { wc[3]++; o2 = redfull; r2 = 0; if (o2 && sk != 2 && (sb_same(o2, t, src, q) || ref_tag(o2, t, src, q))) o2 = 0; }
 #ifndef __vita__
             { static int on = -1; if (on < 0) on = getenv("TAGSTAT") != 0;      /* TAGSTAT=1 (PC, DUAL=1): the drawn chains' tags: kind, where the data lies, size; what is copied */
               if (on && ch == 1 && redfull) { static u32 h[8][3][8], by[8][3], rf, rq, nch, la; u32 lo = *(u32 *)(M + 0x51d1c0), hi = *(u32 *)(M + 0x51d1cc), w = src >> 28 ? 2 : src >= lo - 64 && src < hi + 64 ? 0 : 1; if (a == tadr) nch++;
                 if (!o2) rf++, rq += q; else { int z = 0; while (z < 7 && q >> z) z++; h[id][w][z]++; by[id][w] += q * 16 + 8; } (void)la;
                 if (a == tadr && nch % 100 == 0) { printf("tagstat %u chains, per chain: refs %u (%u KB not copied); copied, by tag id / place (0 frame buffer, 1 other RAM, 2 scratchpad): ", nch, rf / 100, rq / 6400); for (int i = 0; i < 8; i++) for (int k = 0; k < 3; k++) if (by[i][k]) { printf("[id%d p%d %.1f KB n by log2 qw:", i, k, by[i][k] / 102400.); for (int z = 0; z < 8; z++) printf(" %.1f", h[i][k][z] / 100.); printf("] "); } printf("\n"); memset(h, 0, sizeof h); memset(by, 0, sizeof by); rf = rq = 0; } } }
 #endif      /* skipped by the lite reduction: still goes whole into the full copy */
-            if (o2) { if (tte) add(o2, r2, &t[2], 8); if (src >> 31 || src >> 28 == 7 ? (src & 0x3ff0) + q * 16 <= 0x4000 : (src & (RAM - 16)) + q * 16 <= RAM) add(o2, r2, gp(src), q * 16); else for (u32 i = 0; i < q; i++) wc[2]++, add(o2, r2, gp(src + i * 16), 16); }
+            if (o2) { if (tte && (r2 || t[2] | t[3])) add(o2, r2, &t[2], 8); if (src >> 31 || src >> 28 == 7 ? (src & 0x3ff0) + q * 16 <= 0x4000 : (src & (RAM - 16)) + q * 16 <= RAM) add(o2, r2, gp(src), q * 16); else for (u32 i = 0; i < q; i++) wc[2]++, add(o2, r2, gp(src + i * 16), 16); }
             n_tags++; walk_tags++; n_tagq += q; if (id == 0 || id == 7) break; if (id == 1) a += 16 + q * 16; else if (id == 2) a = t[1]; else if (id == 3 || id == 4) a += 16; else if (id == 5) { if (sp < 8) st[sp++] = a + 16 + q * 16; a = t[1]; } else { if (!sp) break; a = st[--sp]; } if (t[0] >> 31) if (0) break; } }
     
 #ifndef __vita__
@@ -688,7 +795,7 @@ void gs_ref_wait(u32 a, u32 n) {
 enum { J_WALK = 16 }; typedef struct { u32 chcr, madr, qwc, tadr; } WalkReq;
 static Ring qw; static u64 w_walk;
 static int walk_thread(SceSize n, void *a) { for (;;) { Rec *c = ring_get(&qw); const u8 *d = (const u8 *)(c + 1);
-        if (c->type == J_WALK) { WalkReq r; memcpy(&r, d, sizeof r); gs_dma_(1, r.chcr, r.madr, r.qwc, r.tadr, c->flag); __sync_synchronize(); walk_busy = 0; }
+        if (c->type == J_WALK) { WalkReq r; memcpy(&r, d, sizeof r); { extern volatile u32 st_walk; u64 t0 = now_us(); gs_dma_(1, r.chcr, r.madr, r.qwc, r.tadr, c->flag); u32 d = now_us() - t0; if (d > st_walk) st_walk = d; } __sync_synchronize(); walk_busy = 0; }
         else if (c->type == J_FRAME) { static u32 wk; ptl[wk++ & 63][1] = now_us(); ring_put(QV[slot], J_FRAME, 0, 0, 0, 0, 0); slot ^= nvu - 1; }
         else ring_put(QV[slot], c->type, c->flag, d, c->len, 0, 0);
         ring_pop(&qw, c); } return 0; }
@@ -710,10 +817,12 @@ void gs_dma(int ch, u32 chcr, u32 madr, u32 qwc, u32 tadr) {
 void be_frame_now(void);
 #ifdef __vita__
 /* J_STRIP: a PATH1 packet repacked by the VU thread (vu1.c kick_strip), where it was still in the cache. 16-byte headers, word 0 = op << 28 | count:
-   1 = vertices (word 1: a PRIM write, word 2, comes first), 8 words each: s, t, q, colour bytes, XYZF2 qw; 2 = PRIM write (word 2); 3 = A+D qws */
+   1 = vertices (word 1: a PRIM write, word 2, comes first), 8 words each: s, t, q, colour bytes, XYZF2 qw; 2 = PRIM write (word 2); 3 = A+D qws;
+   5 = IMAGE data qws (PATH2 / PATH3 records, vu1.c p2_rec) */
 static void gs_strip(const u32 *w, const u32 *end) {
     while (w < end) { u32 op = w[0] >> 28, k = w[0] & 0xffff;
-        if (op == 3) { stq[2] = 1; w += 4; for (u32 i = 0; i < k; i++, w += 4) reg(w[2], (u64)w[1] << 32 | w[0]); continue; }
+        if (op == 3) { stq[2] = 1; w += 4; for (u32 i = 0; i < k; i++, w += 4) { __builtin_prefetch(w + 32); reg(w[2] & 127, (u64)w[1] << 32 | w[0]); } continue; }
+        if (op == 5) { stq[2] = 1; w += 4; for (u32 i = 0; i < k; i++, w += 4) { reg(0x54, (u64)w[1] << 32 | w[0]); reg(0x54, (u64)w[3] << 32 | w[2]); } continue; }      /* IMAGE data (vu1.c p2_rec) */
         if (op == 2 || w[1]) { stq[2] = 1; reg(0, w[2]); }
         w += 4; if (op == 2) continue;
         if (!nv && (prim & 0x10f) == 0x00c && !gs_log) {
@@ -725,11 +834,15 @@ static void gs_strip(const u32 *w, const u32 *end) {
 u64 gs_p1[3];      /* GS core, PATH1 records: count, qw, us (printed with the gs frame line) */
 static volatile int gs_stop, gs_parked;      /* app exit: the GS thread stops between records, so no GXM call runs while the process ends */
 void gfx_quiesce(void) { if (!threaded) return; gs_stop = 1; for (int i = 0; i < 500 && !gs_parked; i++) sceKernelDelayThread(1000); }
-static int gs_thread(SceSize n, void *a) { int gsl = 0; for (;;) { if (gs_stop) { gs_parked = 1; for (;;) sceKernelDelayThread(1000000); } Ring *q = QG[gsl]; Rec *c = ring_get(q); const u8 *d = (const u8 *)(c + 1); u32 len = c->len; gs_draw_gs = c->flag;
+static volatile u32 st_rtype, st_rn;      /* freeze watchdog (vgl.c): the record the GS thread is on, records so far */
+static int gs_thread(SceSize n, void *a) { int gsl = 0; for (;;) { if (gs_stop) { gs_parked = 1; for (;;) sceKernelDelayThread(1000000); } Ring *q = QG[gsl]; Rec *c = ring_get(q); const u8 *d = (const u8 *)(c + 1); u32 len = c->len; gs_draw_gs = c->flag; st_rtype = c->type; st_rn++;
 #ifdef PROF
         g_cur3 = 19988;
 #endif
         { static u32 gk_seen = ~0u; if (gk_seen != tl_g) { gk_seen = tl_g; ptl[tl_g & 63][4] = now_us(); } }
+#ifdef PROF
+        if (c->type == J_P1) g_cur3 = 19960 + 48; else if (c->type == J_STRIP) g_cur3 = 19960 + 49;
+#endif
         if (c->type == J_P1) { u64 t0 = now_us(); struct Gif *G = &gif[0]; G->loop = 0; stat_kick++; gif_bulk(G, d, len / 16); gs_p1[0]++; gs_p1[1] += len / 16; gs_p1[2] += now_us() - t0; }
         else if (c->type == J_STRIP) { u64 t0 = now_us(); gif[0].loop = 0; stat_kick++; gs_strip((const u32 *)d, (const u32 *)(d + len)); gs_p1[0]++; gs_p1[1] += len / 16; gs_p1[2] += now_us() - t0; }
         else if (c->type == J_P2 || c->type == J_P3) {
@@ -761,6 +874,8 @@ void gfx_walk0(int on) { if (walk_tid <= 0) return; sceKernelChangeThreadPriorit
 void gfx_threads(void) { char *e = getenv("NOTHREADS"); if (e) return; FILE *f = fopen("ux0:data/shinobi/NOTHREADS.txt", "rb"); if (f) { fclose(f); return; }
     f = fopen("ux0:data/shinobi/ONEVU.txt", "rb"); if (f) fclose(f); else nvu = 2;      /* ONEVU.txt: one VIF1/VU1 instance (core 1) */
     qw.wk = 1; qw.cap = 1 << 20; qw.b = memalign(64, qw.cap);
+    { int on = cfg("SEMA") != 0; if (cfg("SEMAKB")) sema_kb = atoi(cfg("SEMAKB")); Ring *rr[5] = {&qw, QV[0], QV[1], QG[0], QG[1]}; for (int i = 0; on && i < 5; i++) { rr[i]->sg = sceKernelCreateSema("rg", 0, 0, 1, 0); rr[i]->sp = sceKernelCreateSema("rp", 0, 0, 1, 0); if (rr[i]->sg < 0 || rr[i]->sp < 0) rr[i]->sg = rr[i]->sp = 0; }
+      printf("-- queues: %s\n", on && qw.sg ? "threads sleep on semaphores" : "threads poll (50 us)"); }
     for (int i = 0; i < 2; i++) { QV[i]->cap = 6 << 20; QV[i]->b = memalign(64, QV[i]->cap); QG[i]->cap = 4 << 20; QG[i]->b = memalign(64, QG[i]->cap); QG[i]->gs = 1; }
 #ifdef PROF
     qw.pm = &g_cur; qw.cm = &g_cur2; qv.pm = qv_b.pm = &g_cur2; qv.cm = qg.pm = &g_cur2; qv_b.cm = qg_b.pm = &g_cur4; qg.cm = qg_b.cm = &g_cur3;
@@ -793,10 +908,11 @@ void be_frame(void) { if (!drew) return; drew = 0; ptl[gfx_pictures & 63][0] = n
 static int infl_max(void) { static int m = -1; if (m < 0) m = cfg("INFLIGHT") ? atoi(cfg("INFLIGHT")) : nvu; return m; }      /* INFLIGHT.txt: test only */
 int gfx_free(void) { return !threaded || inflight <= infl_max(); }     /* one picture may wait behind those being drawn: no VU1 core waits for the game */
 
+static void pie_send(const u8 *b, u32 n, int more) { VifP p = {b, n, cpool_k, more}; cpool_busy[cpool_k] = 1; __sync_fetch_and_add(&pie_open[cpool_k], 1); ring_put(QV[slot], J_VIFP, 1, &p, sizeof p, 0, 0); }
 static void gs_run(int ch, const u8 *b, u32 n, int draw) {
     if (threaded) { if (ch != 1) { ring_put(&qw, J_P3, draw, b, n, 0, 0); return; }     /* game core: GIF data goes through the walker, in order with the chains */
-        if (cpool_k >= 0) { VifP p = {b, n, cpool_k}; cpool_busy[cpool_k] = 1; ring_put(QV[slot], J_VIFP, draw, &p, sizeof p, 0, 0); } else ring_put(QV[slot], J_VIF, draw, b, n, 0, 0);
-        if (nvu == 2) {      /* the other instance runs the chain for its state only: MPG, STCYCL, BASE/OFFSET, double buffer; no unpacks, no GS output */
+        if (cpool_k >= 0) pie_send(b + pie_at, n - pie_at, 0); else ring_put(QV[slot], J_VIF, draw, b, n, 0, 0);
+        if (nvu == 2 && !solo_on()) {      /* the other instance runs the chain for its state only: MPG, STCYCL, BASE/OFFSET, double buffer; no unpacks, no GS output */
             if (draw) { if (!dual_on()) { rb.n = 0; rs.skip = rs.copy = 0; red_feed(&rb, b, n); } b = rb.b; n = rb.n; }      /* dual_on: rb was built during the walk */
             ring_put(QV[slot ^ 1], J_VIF, 2, b, n, 0, 0); }
         return; }
@@ -804,13 +920,24 @@ static void gs_run(int ch, const u8 *b, u32 n, int draw) {
     if (ch == 1) { TBEG(0); vif(b, n); TEND(0); } else gif_all(&gif[2], b, n / 16); }
 #else
 void gfx_quiesce(void) {}
-static void gs_run(int ch, const u8 *b, u32 n, int draw) { (void)draw; if (ch == 1) { TBEG(0); vif(b, n); if (gs_pre) gs_pre(); TEND(0); } else gif_all(&gif[2], b, n / 16); }
+static u32 pie_c[4096], pie_nc;      /* PC (PIECES=n KB with DUAL=1 SOLO=1): the cuts, played back after the walk; each part from a copy with junk behind it */
+static void pie_send(const u8 *b, u32 n, int more) { if (pie_nc < 4096) pie_c[pie_nc++] = pie_at; }
+static void vif_pieces(const u8 *b, u32 n) { static u8 *c; static u32 cap, at; static u64 np, nk; np += pie_nc + 1; if (++nk % 50 == 0) printf("-- PIECES: %.1f parts a chain\n", (double)np / nk); at = 0;
+    for (u32 i = 0; i <= pie_nc; i++) { u32 e = i < pie_nc ? pie_c[i] : n, k = e - at; if (k + 4096 > cap) c = realloc(c, cap = k * 2 + 4096); memcpy(c, b + at, k); memset(c + k, 0xee, 4096); vif(c, k); at = e; } pie_nc = 0; }
+static void gs_run(int ch, const u8 *b, u32 n, int draw) { (void)draw; if (ch == 1) { TBEG(0); { static int sc = -1; if (sc < 0) sc = getenv("SCRAMBLE") ? atoi(getenv("SCRAMBLE")) : 0; if (sc && gs_draw) vif_scramble(sc); } if (solo_on()) solo_swap(slot); if (pie) vif_pieces(b, n); else vif(b, n); if (solo_on() && gs_draw) slot ^= 1; if (gs_pre) gs_pre(); TEND(0); return; }
+    { static int cut; u32 *e = getenv("P2REC") ? p2_rec(b, n, &cut) : 0; if (e) { p2_apply(p2b, e); return; } if (p2_pre[0]) gif_all(&gif[2], (const u8 *)p2_pre, 1); }      /* P2REC=1 (PC): PATH3 as the Vita's records */
+    gif_all(&gif[2], b, n / 16); }
 #endif
-void gs_stats(void) { if (getenv("PXSTAT") && pxh_n) { u32 tot = 0; for (int i = 0; i < 512; i++) tot += pxh[i].n; printf("pxstat: %u pixels = %.2f x the 640x224 field, %u kinds; top:\n", tot, tot / (640.0 * 224), pxh_n);
-        for (int r = 0; r < 15; r++) { int b = 0; for (int i = 0; i < 512; i++) if (pxh[i].n > pxh[b].n) b = i; if (!pxh[b].n) break; u64 k = pxh[b].k;
-            printf("  %5.1f%% %7u px  prim %02x (%s%s%s%s) tex %04x %dx%d alpha %02x psm %d atest %x, %.0f%% unchanged, %.0f%% depth-failed\n", 100.0 * pxh[b].n / tot, pxh[b].n, (u32)(k & 0x7f), (k & 7) == 6 ? "sprite" : "tri", k & 16 ? " tex" : "", k & 32 ? " fog" : "", k & 64 ? " blend" : "", (u32)(k >> 8 & 0x3fff), 1 << (k >> 24 & 15), 1 << (k >> 28 & 15), (u32)(k >> 32 & 0xff), (int)(k >> 40 & 63), (u32)(k >> 48 & 15), 100.0 * pxh[b].m / pxh[b].n, 100.0 * pxh[b].z / pxh[b].n); pxh[b].n = 0; }
+void gs_stats(void) { if (inv_on > 0 && inv_n) { static const char *sn[] = {"VU1 microcode", "w_hook strips", "gm meshes", "k_hook skin", "path2 DIRECT", "path3 GIF"}; u64 tp = 0; for (int i = 0; i < inv_n; i++) tp += inv[i].pix;
+        printf("drawinv: %d sources, %.2f M pixels\n", inv_n, tp / 1e6); for (int i = 0; i < inv_n; i++) printf("drawinv %2d %-14s %08x runs %8llu tri %9llu spr %7llu pix %10llu (%5.1f%%) imgqw %8llu\n", i, sn[inv[i].s], inv[i].h, inv[i].runs, inv[i].tri, inv[i].spr, inv[i].pix, 100.0 * inv[i].pix / (tp ? tp : 1), inv[i].img); }
+    if (getenv("PXSTAT") && pxh_n) { u32 tot = 0; for (int i = 0; i < 4096; i++) tot += pxh[i].n; printf("pxstat: %u pixels = %.2f x the 640x224 field, %u kinds; top:\n", tot, tot / (640.0 * 224), pxh_n);
+        for (int r = 0; r < (inv_on > 0 ? 400 : 15); r++) { int b = 0; for (int i = 0; i < 4096; i++) if (pxh[i].n > pxh[b].n) b = i; if (!pxh[b].n) break; u64 k = pxh[b].k;
+            if (inv_on > 0) printf("  src %2u", (u32)(k >> 56 & 63)); printf("  %5.1f%% %7u px  prim %02x (%s%s%s%s) tex %04x %dx%d alpha %02x psm %d atest %x, %.0f%% unchanged, %.0f%% depth-failed\n", 100.0 * pxh[b].n / tot, pxh[b].n, (u32)(k & 0x7f), (k & 7) == 6 ? "sprite" : "tri", k & 16 ? " tex" : "", k & 32 ? " fog" : "", k & 64 ? " blend" : "", (u32)(k >> 8 & 0x3fff), 1 << (k >> 24 & 15), 1 << (k >> 28 & 15), (u32)(k >> 32 & 0xff), (int)(k >> 40 & 63), (u32)(k >> 48 & 15), 100.0 * pxh[b].m / pxh[b].n, 100.0 * pxh[b].z / pxh[b].n); pxh[b].n = 0; }
         memset(pxh, 0, sizeof pxh); pxh_n = 0; }
     printf("gm: %u meshes (%u not convertible), %u vertices, %u indices; %u uses, %u unpacked late, %u stale, full %d\n", gm_nm, gm_bad, gm_nv, gm_ni, gm_hits, gm_lazy, gm_stale, gm_full); printf("times us: vif+vu %llu vu %llu kicks %llu\n", (unsigned long long)tacc[0], (unsigned long long)tacc[1], (unsigned long long)tacc[2]); memset(tacc, 0, sizeof tacc); printf("tags %u (%u qw), img_find %u, unpack fast %u slow %u (mask %u, mode %u, cl!=wl %u, m+c %u)\n", n_tags, n_tagq, n_imgfind, n_fast, n_slow, n_slowk[1], n_slowk[2], n_slowk[4], n_slowk[5]); n_imgfind = n_fast = n_slow = n_tags = n_tagq = 0; memset(n_slowk, 0, sizeof n_slowk); if (vr_ncomp || vr_nfall || vr_nint) printf("vu1 as C: %u compared, %u differ; %u fallbacks, %u interpreted runs\n", vr_ncomp, vr_nbad, vr_nfall, vr_nint); for (int i = 0; i < nimg; i++) if (img_cmp[i]) printf("  image %08x: %u compared, %u differ\n", img[i].h, img_cmp[i], img_bad[i]); printf("vu1: %llu instruction pairs, %llu cycles\n", (unsigned long long)vu_steps, (unsigned long long)v1.cyc); vu_steps = 0; if (getenv("PCHIST")) { { FILE *f = fopen("pchist.txt", "w"); for (int p = 0; f && p < 5; p++) for (int i = 0; i < 0x800; i++) if (pchist[p][i]) fprintf(f, "%d %x %u\n", p, i, pchist[p][i]); if (f) fclose(f); } for (int p = 0; p < 5; p++) { u64 t = 0; for (int i = 0; i < 0x800; i++) t += pchist[p][i]; printf("prog %d: %llu pairs; hot:", p, (unsigned long long)t); for (int k = 0; k < 12; k++) { int b = 0; for (int i = 0; i < 0x800; i++) if (pchist[p][i] > pchist[p][b]) b = i; if (!pchist[p][b]) break; printf(" %x:%u", b, pchist[p][b]); pchist[p][b] = 0; } printf("\n"); } memset(pchist, 0, sizeof pchist); } printf("gs: %u triangles, %u sprites, %u kicks, %u pixels, %u upload words; gif qw by path %u %u %u\n", stat_tri, stat_spr, stat_kick, stat_pix, stat_img, n_gifqw[0], n_gifqw[1], n_gifqw[2]); memset(n_gifqw, 0, sizeof n_gifqw); if (gs_log) for (int i = 0; i < ndl; i++) { u64 t = drawlog[i].tex0; printf(" draw n %5u prim %03x frame %llx tex %x bw %d psm %d %dx%d cbp %x tfx %d test %llx alpha %llx\n", (u32)drawlog[i].n, drawlog[i].prim, (unsigned long long)drawlog[i].frame, BITS(t, 0, 14), BITS(t, 14, 6), BITS(t, 20, 6), 1 << BITS(t, 26, 4), 1 << BITS(t, 30, 4), BITS(t, 37, 14), BITS(t, 35, 2), (unsigned long long)drawlog[i].test, (unsigned long long)drawlog[i].alpha); } for (u32 i = 0; i < nprog; i++) printf("  prog %u (%08x): %u runs %u tris %u pixels\n", i, prog_sz[i], prog_run[i], prog_tri[i], prog_pix[i]); memset(prog_run, 0, sizeof prog_run); memset(prog_tri, 0, sizeof prog_tri); memset(prog_pix, 0, sizeof prog_pix); stat_tri = stat_spr = stat_kick = stat_pix = stat_img = 0; }
+#ifndef __vita__
+u64 gs_hash(void) { u64 h = 1469598103934665603ull; for (const u64 *q = (const u64 *)vram, *e = q + (4u << 20) / 8; q < e; q++) h = (h ^ *q) * 1099511628211ull; return h; }
+#endif
 void gs_shot(const char *fn, u32 fbp, u32 fbw, int h) { FILE *f = fopen(fn, "wb"); if (!f) return; fprintf(f, "P6\n%u %d\n255\n", fbw * 64, h * 2); for (int y = 0; y < h * 2; y++) for (u32 x = 0; x < fbw * 64; x++) { u32 v = rd(fbp * 32, fbw, CT32, x, y / 2); fwrite(&v, 1, 3, f); } fclose(f); }
 u32 gs_fbp(void) { return BITS(g[0x4c], 0, 9); }
 /* the movie frame on show (host/mov.c -> vgl.c on the Vita): RGBA rows for the texture at block tbp */

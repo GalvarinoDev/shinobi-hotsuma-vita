@@ -30,7 +30,7 @@ static u64 now_us(void) { return sceKernelGetProcessTimeWide(); }
 typedef SceFiber CTX;
 #define DIR "ux0:data/shinobi/"
 /* settings: the file DIR<name>.txt stands in for the PC's environment variable */
-enum { NCFG = 256 };      /* names cached; past that a file is read every time (a fixed table used to drop names past its end, which read as unset) */
+enum { NCFG = 256 };      /* names cached; past that a file is read every time */
 static char *cfg_v[NCFG]; static const char *cfg_k[NCFG];
 static void cfg_forget(void) { memset(cfg_k, 0, sizeof cfg_k); }     /* settings screen changed files: read them again */
 static char *cfg(const char *k) { char **v = cfg_v; const char **kk = cfg_k; int i; for (i = 0; i < NCFG && kk[i]; i++) if (!strcmp(kk[i], k)) return v[i];
@@ -277,7 +277,7 @@ volatile int g_cur = -1, g_cur2 = -1, g_cur3 = -1, g_cur4 = -1, g_cur5 = -1; sta
 static int sampler(SceSize n, void *p) { for (;;) { sceKernelDelayThread(100); if (sampling) { int k = g_cur; hits[k >= 0 && k < 20064 ? k : 20064]++; k = g_cur2; hits2[k >= 0 && k < 20064 ? k : 20064]++; k = g_cur3; hits3[k >= 0 && k < 20064 ? k : 20064]++; k = g_cur4; hits4[k >= 0 && k < 20064 ? k : 20064]++; k = g_cur5; hits5[k >= 0 && k < 20064 ? k : 20064]++; nsamp++; } } return 0; }
 static int byhits(const void *a, const void *b) { u32 x = hits[*(int *)a], y = hits[*(int *)b]; return x < y ? 1 : x > y ? -1 : 0; }
 static const char *secname(int k) { static char b[104][24]; static const char *n[] = {"[vif]", "[vu]", "[gif kicks]", "[gl flush]", "[textures]", "[swap]", "[be_tri]", "[be_frame]", "[dma chain]", "[ring put]", "[gs_go]"};
-    if (k == 25) return "[vu core idle]"; if (k == 26) return "[game idle loop]"; if (k == 27) return "[gs core idle]"; if (k == 28) return "[gs packets]"; if (k == 29) return "[gs_go]"; if (k == 30) return "[walk: reduce]"; if (k == 31) return "[walk: copy]"; if (k == 32) return "[vu: find code image]"; if (k == 33) return "[world native]"; if (k == 34) return "[world draw]"; if (k == 35) return "[sound mixer]"; if (k == 36) return "[gs path 2/3]"; if (k == 37) return "[skin native]"; if (k == 38) return "[vif unpack]"; if (k == 39) return "[vif mpg]"; if (k == 40) return "[vu thread loop]"; if (k == 41) return "[gl flush: state]"; if (k == 42) return "[gl flush: draw]"; if (k == 43) return "[gm: state]"; if (k == 44) return "[gm: draw]"; if (k == 45) return "[skin gather]"; if (k == 46) return "[skin: cached call]"; if (k == 50) return "[skin: k_begin]"; if (k == 51) return "[skin: k_out]"; if (k == 52) return "[skin: k_ring]"; if (k == 53) return "[skin: new vertex]"; if (k == 54) return "[skin: cache hit]"; if (k == 55) return "[skin: ring copy]";
+    if (k == 25) return "[vu core idle]"; if (k == 26) return "[game idle loop]"; if (k == 27) return "[gs core idle]"; if (k == 28) return "[gs packets]"; if (k == 29) return "[gs_go]"; if (k == 30) return "[walk: reduce]"; if (k == 31) return "[walk: copy]"; if (k == 32) return "[vu: find code image]"; if (k == 33) return "[world native]"; if (k == 34) return "[world draw]"; if (k == 35) return "[sound mixer]"; if (k == 36) return "[gs path 2/3]"; if (k == 37) return "[skin native]"; if (k == 38) return "[vif unpack]"; if (k == 39) return "[vif mpg]"; if (k == 40) return "[vu thread loop]"; if (k == 41) return "[gl flush: state]"; if (k == 42) return "[gl flush: draw]"; if (k == 43) return "[gm: state]"; if (k == 44) return "[gm: draw]"; if (k == 45) return "[skin gather]"; if (k == 46) return "[skin: cached call]"; if (k == 47) return "[gs: skin draw]"; if (k == 48) return "[gs: path1 raw]"; if (k == 49) return "[gs: path1 strips]"; if (k == 50) return "[skin: k_begin]"; if (k == 51) return "[skin: k_out]"; if (k == 52) return "[skin: k_ring]"; if (k == 53) return "[skin: new vertex]"; if (k == 54) return "[skin: cache hit]"; if (k == 55) return "[skin: ring copy]"; if (k == 56) return "[vif: mesh check]"; if (k == 57) return "[vif: record copy]"; if (k == 58) return "[vif: mesh replay]"; if (k == 60) return "[lib]"; if (k == 61) return "[lib: strip hook]"; if (k == 62) return "[lib: w_hook]"; if (k == 63) return "[lib: header]"; if (k == 64) return "[lib: mode]"; if (k == 65) return "[lib: 2da]"; if (k == 66) return "[lib: 262]"; if (k == 67) return "[lib: init]";
     if (k < 11) return n[k]; snprintf(b[k], sizeof b[k], "[vu image %d]", k - 10); return b[k]; }
 static const char *blkname(int k) { static char b[24]; snprintf(b, sizeof b, "vu block %d", k); return b; }
 static const char *rawname(int k, const char *none) { static char b[8][32]; static int r; if (k == 20064) return none; r = (r + 1) & 7; snprintf(b[r], 32, "(marker %d)", k); return b[r]; }
@@ -292,6 +292,9 @@ static u16 *fx;
 void guest_call(CPU *restrict c, u8 *restrict m, u32 a) {
     u32 k = (a - 0x180000) >> 2; if (k < 0x180000 && fx[k]) g_fn[fx[k] - 1].f(c, m); else die("call to unknown address", a); }
 void guest_bad(CPU *c, u32 a) { die("unsupported instruction", a); } void guest_break(CPU *c, u32 a) { die("break", a); }
+#ifndef __arm__
+void sp_bad(u32 a) { die("stack access outside main RAM (cpu.h SPOK)", a); }
+#endif
 /* ---- threads ---- */
 enum { DEAD, DORMANT, READY, WAITING };
 typedef struct { int st, prio, iprio, wake, sema, susp; u32 entry, stack, ssize, gp; CTX u; int fib; CPU c; u8 *hs; u32 seq; } Thr;
@@ -340,12 +343,24 @@ static void walk_adapt(s64 slack) { static int mode = -1, on, hold, late, n; sta
     else if (!on && !hold && !late && mins >= smin) { on = 1; gfx_walk0(1); walk_on_n++; }
     if (hold) hold--; n = late = 0; mins = 1 << 30; }
 #endif
+#ifdef __vita__
+volatile u32 st_tick, st_bot; extern u32 st_h[4], st_max, st_n;      /* stutter meter (vgl.c st_pic) */
+#endif
 static void vblank(void) {
 #ifdef __vita__
     { static u64 next; static int pace = -1; if (pace < 0) pace = !cfg("NOPACE");      /* 60 vertical blanks a second, like the PS2 (NOPACE.txt: as fast as it goes) */
       if (pace) { u64 t = now_us(); walk_adapt(next ? (s64)next - (s64)t : -1); if (!next || t > next + 100000) next = t; else if (t < next) sceKernelDelayThread(next - t); next += 16683; } }
 #endif
-    u64 tn = now_us(); if (frames < 32768) ft[frames] = tn - tlast; tlast = tn;
+    u64 tn = now_us(); if (frames < 32768) ft[frames] = tn - tlast;
+#ifdef __vita__
+#ifndef RELEASE
+    const u64 bu = bot_us;
+#else
+    const u64 bu = 0;
+#endif
+    { static u64 b0; u32 d = tn - tlast; if (tlast && d > st_tick) st_tick = d, st_bot = bu - b0; b0 = bu; }
+#endif
+    tlast = tn;
     frames++; snd_frame();
 #ifndef RELEASE
     { static int sf = -1; if (sf < 0) { const char *v = cfg("SYSFLAGS"); sf = v ? (int)strtoul(v, 0, 16) : 0; if (sf) printf("-- SYSFLAGS %x: OR-ed into the game's system data flags (test; 64 = debug NOLIFE, 16 = debug SPELL)\n", sf); }
@@ -395,9 +410,12 @@ static void vblank(void) {
     if (intc_on & 4) run_handlers(0, 2); if (intc_on & 8) run_handlers(0, 3);
     if (cfg("FROM") && frames == atoi(cfg("FROM"))) memset(g_cnt, 0, sizeof g_cnt);
 #ifdef __vita__
-    { extern u32 gfx_pictures; static u32 p0; if (cfg("FROM") && frames == (u32)atoi(cfg("FROM"))) p0 = gfx_pictures; if (frames >= maxframes) printf("-- %u pictures shown since FROM; walker to core 0 %u times, back %u\n", gfx_pictures - p0, walk_on_n, walk_off_n); }
+    { extern u32 gfx_pictures; static u32 p0; if (cfg("FROM") && frames == (u32)atoi(cfg("FROM"))) p0 = gfx_pictures, memset(st_h, 0, sizeof st_h), st_max = st_n = 0; if (frames >= maxframes) printf("-- SMOOTH: %u pictures; up for 1 refresh %u, 2: %u, 3: %u, 4 or more: %u; longest %.0f ms\n", st_n, st_h[0], st_h[1], st_h[2], st_h[3], st_max / 1e3); if (frames >= maxframes) printf("-- %u pictures shown since FROM; walker to core 0 %u times, back %u\n", gfx_pictures - p0, walk_on_n, walk_off_n); }
 #endif
     if (frames >= maxframes) {
+#ifdef PGOGEN
+        { void pgo_dump(void); static int d; if (!d++) pgo_dump(); }
+#endif
 #ifdef PROF
         sampling = 0;
 #endif
@@ -491,8 +509,9 @@ static void gs_go_(int ch, u32 chcr, u32 *r) { static int nodma = -1; if (nodma 
 static void gs_go(int ch, u32 chcr, u32 *r) { static int shot = -1; if (shot < 0) { shot = cfg("SHOT") ? atoi(cfg("SHOT")) : 0; gs_log = cfg("GSLOG") != 0; } if (!shot) return;
     static int from = -2; if (from == -2) from = cfg("DRAWFROM") ? atoi(cfg("DRAWFROM")) : -1;
     static int every = -1; if (every < 0) every = cfg("EVERY") ? atoi(cfg("EVERY")) : 1;
-    gs_draw = (frames + 4 >= shot || (from >= 0 && frames >= (u32)from)) && (frames - shot) % every == 0; if (frames + 2 >= shot && ch == 1) gs_stats(); if (getenv("DMALOG") && frames + 4 >= shot) printf("dma ch%d at frame %u, draw %d\n", ch, frames, gs_draw); gs_dma(ch, chcr, r[4], r[8], r[12]);
-    if (frames >= shot && ch == 1) { gs_stats(); for (u32 b = 0; b <= 0x46; b += 0x46) { char n[32]; snprintf(n, sizeof n, "shot%02x.ppm", b); gs_shot(n, b, 10, 224); } vu_dump("vu.bin"); vu_imgdump(); exit(0); } }
+    gs_draw = (frames + 4 >= shot || (from >= 0 && frames >= (u32)from)) && (frames - shot) % every == 0; if (frames + 2 >= shot && ch == 1 && !getenv("DRAWINV")) gs_stats(); if (getenv("DMALOG") && frames + 4 >= shot) printf("dma ch%d at frame %u, draw %d\n", ch, frames, gs_draw); gs_dma(ch, chcr, r[4], r[8], r[12]);
+    { static int fh = -1; extern u64 gs_hash(void); if (fh < 0) fh = getenv("FRAMEHASH") != 0; if (fh && gs_draw && ch == 1) printf("fhash %u %016llx\n", frames, (unsigned long long)gs_hash()); }      /* FRAMEHASH=1 (PC): all of GS memory after every drawn chain, to compare two runs */
+    if (frames >= shot && ch == 1) { gs_stats(); for (u32 b = 0; b <= 0x46; b += 0x46) { char n[32]; snprintf(n, sizeof n, "shot%02x.ppm", b); gs_shot(n, b, 10, 224); } vu_dump("vu.bin"); vu_imgdump(); { void counts_(void); if (cfg("COUNT")) counts_(); } exit(0); } }
 #endif
 static int chan(u32 a) { static const u16 b[] = {0x8000, 0x9000, 0xa000, 0xb000, 0xb400, 0xc000, 0xc400, 0xc800, 0xd000, 0xd400}; for (int i = 0; i < 10; i++) if ((a & 0xff00) == b[i]) return i; if ((a & 0xfc00) >= 0x8000) for (int i = 0; i < 10; i++) if ((a & 0xfc00) == b[i]) return i; return -1; }
 u64 io_read(u32 a, int n) {
@@ -563,7 +582,7 @@ static void cd_wait(void) {}
 #endif
 STUB(sceCdInit, 1) STUB(sceCdInitEeCB, 1) STUB(sceCdMmode, 1) STUB(sceCdDiskReady, 2) STUB(sceCdNcmdDiskReady, 2) STUB(sceCdGetError, 0) STUB(sceCdPOffCallback, 0)
 HF(sceCdBreak) { cd_wait(); cd.busy = 0; RET(1); } HF(sceCdCallback) { u32 o = cdcb; cdcb = A(0); RET(o); }
-/* cdasync (NOCDASYNC = the old way: read in the call, done at the next poll): a read takes game time, as the PS2 drive's did. sceCdRead
+/* cdasync (NOCDASYNC = read in the call, done at the next poll): a read takes game time, as the PS2 drive's did. sceCdRead
    starts it and the game sees it busy (sceCdSync(1), the callback) until a frame fixed by its size: cd.due = now + 1 + 20 frames a MB
    (CDMB = frames a MB), about a PS2 DVD read. The frames are the same on the PC and the Vita, so bot runs and PC references still match.
    The Vita reads on a "cd" thread meanwhile (a level's ~5 MB preload, lv2 a1 ~250 frames before the area change, stopped the game
@@ -598,7 +617,7 @@ static int isofind(u32 lsn, u32 len, const char *path, u32 *ol, u32 *os) {
 HF(sceCdSearchFile) { u32 l, z; u8 pvd[2048]; cd_wait(); disc(16, 1, pvd); char *p = STRP(A(1)); int ok = isofind(*(u32 *)(pvd + 158), *(u32 *)(pvd + 166), p, &l, &z); LOG("cd search %s: %s\n", p, ok ? "found" : "NOT FOUND"); if (ok) { u32 f = A(0); memset(STRP(f), 0, 36); W32(f) = l; W32(f + 4) = z; } RET(ok); }
 static u16 buttons; u32 scriptpad(u32 f);
 /* the Vita's own controls as a DualShock 2: PS2 bits are SELECT L3 R3 START UP RIGHT DOWN LEFT L2 R2 L1 R1 TRIANGLE CIRCLE CROSS SQUARE;
-   sticks go to an[] = right x, right y, left x, left y. L2/R2 = top left/top right of the front touchscreen, L3/R3 = left/right half of the rear pad. */
+   sticks go to an[] = right x, right y, left x, left y. L2/R2 = top left/top right of the front touchscreen, the rear pad = R2 if REAR.txt is there. */
 #ifdef __vita__
 #include <psp2/ctrl.h>
 #include <psp2/touch.h>
@@ -608,7 +627,7 @@ static u32 realpad(u8 *an) { static int init; if (!init) { init = 1; sceCtrlSetS
         {SCE_CTRL_LTRIGGER, 0x400}, {SCE_CTRL_RTRIGGER, 0x800}, {SCE_CTRL_TRIANGLE, 0x1000}, {SCE_CTRL_CIRCLE, 0x2000}, {SCE_CTRL_CROSS, 0x4000}, {SCE_CTRL_SQUARE, 0x8000} };
     u32 b = 0; for (unsigned i = 0; i < sizeof map / sizeof *map; i++) if (d.buttons & map[i][0]) b |= map[i][1];
     SceTouchData t; if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &t, 1) > 0) for (unsigned i = 0; i < t.reportNum; i++) if (t.report[i].y < 544) b |= t.report[i].x < 960 ? 0x100 : 0x200;   /* screen is 1920x1088 in touch units: top half only */
-    if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &t, 1) > 0) for (unsigned i = 0; i < t.reportNum && !cfg("NOREAR"); i++) b |= t.report[i].x < 960 ? 2 : 4;   /* rear pad left/right half = L3/R3 (NOREAR.txt: off) */
+    if (sceTouchPeek(SCE_TOUCH_PORT_BACK, &t, 1) > 0) for (unsigned i = 0; i < t.reportNum && cfg("REAR"); i++) if (t.report[i].x > 200 && t.report[i].x < 1720 && t.report[i].y > 200 && t.report[i].y < 800) b |= 0x200;   /* rear pad = R2, without its edges, where the fingers rest. Only with REAR.txt: D-pad Down does the same, and a resting finger cannot press that */
     an[0] = d.rx; an[1] = d.ry; an[2] = d.lx; an[3] = d.ly; return b; }
 #else
 static u32 realpad(u8 *an) { (void)an; return 0; }
@@ -671,6 +690,9 @@ HF(scePadRead) {
       u32 pl = stage_player(); if (jf >= 0 && pl && frames >= (u32)jf && frames < (u32)jf + 160) { int t = (int)frames - jf - 60; b = ~(t >= 0 && t < 3 ? 0x2000 : jd > 0 && t >= jd && t < jd + 3 ? 0x2000 : 0); an[2] = 128; an[3] = 0; float *q = (float *)(M + pl + 944); printf("-- JUMP t %d at %.2f %.2f %.2f\n", t, q[0], q[1], q[2]); } }
 #endif
 #endif
+#ifdef __vita__
+    { int s = 0; for (int i = 0; i < 4; i++) s |= an[i] < 64 || an[i] > 192; if (b != 0xffff || s) pad_us = now_us(); }      /* the power tick (vgl.c) */
+#endif
     p[1] = 0x73; p[2] = b; p[3] = b >> 8; memcpy(p + 4, an, 4); if (verbose > 2 && b != 0xffff) LOG("pad %x\n", b); RET(32); }
 #include "mc.c"
 HF(sceGsSyncV) { T[cur].st = WAITING; T[cur].sema = -3; T[cur].seq = ++seq; yield_(); RET(gsr[0x1000 >> 3] >> 13 & 1); }
@@ -688,7 +710,10 @@ u32 scriptpad(u32 f) { static char *s; static u32 held; if (!s) { s = cfg("PAD")
 #endif
 static u64 t0;
 static int bycnt(const void *a, const void *b) { u32 x = g_cnt[*(int *)a], y = g_cnt[*(int *)b]; return x < y ? 1 : x > y ? -1 : 0; }
-static void counts(void) { static int ix[20000]; for (int i = 0; i < g_nfn; i++) ix[i] = i; qsort(ix, g_nfn, sizeof *ix, bycnt); char *flt = cfg("COUNT"); int sh = 0; for (int i = 0; i < g_nfn && sh < 400 && g_cnt[ix[i]]; i++) if (strstr(g_fn[ix[i]].name, flt)) { printf("  %8u %s\n", g_cnt[ix[i]], g_fn[ix[i]].name); sh++; } }
+void counts_(void);
+static void counts(void) { static int ix[20000]; if (cfg("COUNTOUT")) { FILE *o = fopen(cfg("COUNTOUT"), "w"); for (int i = 0; o && i < g_nfn; i++) if (g_cnt[i]) fprintf(o, "%08x %u\n", g_fn[i].a, g_cnt[i]); if (o) fclose(o); }      /* every function's calls: tools/order.py */
+    for (int i = 0; i < g_nfn; i++) ix[i] = i; qsort(ix, g_nfn, sizeof *ix, bycnt); char *flt = cfg("COUNT"); int sh = 0; for (int i = 0; i < g_nfn && sh < 400 && g_cnt[ix[i]]; i++) if (strstr(g_fn[ix[i]].name, flt)) { printf("  %8u %s\n", g_cnt[ix[i]], g_fn[ix[i]].name); sh++; } }
+void counts_(void) { counts(); }
 static void report(void) {
 #ifdef PROF
     sampling = 0; prof_report();
@@ -715,6 +740,13 @@ static const char *any_iso(void) {
     if (d) closedir(d); return r; }
 #pragma pop_macro("DIR")
 #endif
+#ifdef PGOGEN      /* PGEN=1 ./mk.sh vita: the branch counts so far, all files in one stream (tools/pgo-get.sh) */
+struct gcov_info; extern const struct gcov_info *const __start_gcov_info[], *const __stop_gcov_info[];
+void __gcov_info_to_gcda(const struct gcov_info *, void (*)(const char *, void *), void (*)(const void *, unsigned, void *), void *(*)(unsigned, void *), void *);
+void __gcov_filename_to_gcfn(const char *, void (*)(const void *, unsigned, void *), void *);
+static void pgo_w(const void *d, unsigned n, void *f) { fwrite(d, 1, n, f); } static void pgo_n(const char *s, void *f) { __gcov_filename_to_gcfn(s, pgo_w, f); } static void *pgo_a(unsigned n, void *f) { (void)f; return malloc(n); }
+void pgo_dump(void) { FILE *f = fopen("ux0:data/shinobi/pgo.bin", "wb"); if (!f) return; setvbuf(f, 0, _IOFBF, 1 << 18); int n = 0; for (const struct gcov_info *const *i = __start_gcov_info; i < __stop_gcov_info; i++, n++) __gcov_info_to_gcda(*i, pgo_n, pgo_w, pgo_a, f); long z = ftell(f); fclose(f); printf("-- PGO: %d files, %ld bytes written\n", n, z); }
+#endif
 int main(int ac, char **av) {
 #ifdef __vita__
     { unsigned x; __asm__ volatile("vmrs %0, fpscr" : "=r"(x)); if (cfg("NODN")) { x &= ~(1u << 25); __asm__ volatile("vmsr fpscr, %0" : : "r"(x)); }     /* NODN.txt (diag): VFP NaNs keep their bits, as on the PC */
@@ -725,7 +757,7 @@ int main(int ac, char **av) {
 #endif
     setvbuf(stdout, 0, _IOLBF, 0); verbose = cfg("V") ? atoi(cfg("V")) : 0; if (cfg("FRAMES")) maxframes = atoi(cfg("FRAMES"));
 #ifdef __vita__
-    else maxframes = ~0u;      /* no FRAMES.txt: play until the user quits */
+    else maxframes = ~0u;      /* no FRAMES.txt: play until the player quits */
 #endif
 #ifdef __vita__
     static char *va[] = {0, DIR "disc.iso", DIR "SLUS_204.59"}; av = va; { FILE *t = fopen(va[1], "rb"); if (t) fclose(t); else { const char *i = any_iso(); va[1] = i ? (char *)i : DIR "disc.slice"; } }
@@ -768,7 +800,7 @@ STUB(IzSoundCheckCompleteTransfer__Fv, 1)  STUB(IzSoundSysServer__Fv, 0)
 HF(AdjustDisplayGameAspect__FP8HyScreen) { c->f[12] = cfg("WIDE") ? 0.75f : 1.0f; c->f[13] = 0.95f; guest_call(c, m, 0x332120); }
 /* Round HUD in widescreen. The 2D layer is laid out for a 640-wide 4:3 screen and stretched with the picture, so with WIDE each
    HUD piece's vertices get their X narrowed by 0.75 towards the side the piece sits on, just for the copy into the drawing packet.
-   Method and piece list adapted from Shinobi-PS2-Recomp (GPL-3.0), ps2_hud_mod.cpp + scripts/runner_patches.py section 18; see CREDITS.md. */
+   Method and piece list adapted from Shinobi-PS2-Recomp (GPL-3.0), ps2_hud_mod.cpp + scripts/runner_patches.py section 18; see Credits in README.md. */
 static int hud_piece = -1;
 #define HUDW(n, i, a) void O_##a(CPU *restrict, u8 *restrict); HF(n) { int sv = hud_piece; hud_piece = i; O_##a(c, m); hud_piece = sv; }
 HUDW(Draw__14DrawPlayerInfoFv, 0, 003daac0) HUDW(Draw__10DrawHPInfoFv, 1, 002f4fd0) HUDW(Draw__12DrawTateInfoFv, 2, 002f3c80) HUDW(Draw__13DrawKunaiInfoFv, 3, 002f6de0)
@@ -827,7 +859,7 @@ HF(KfCopyMatrix) {
    (CPU struct, output matrices, stack scratch, g_tick); calls whose bones call the game's callback are run, counted, not compared. */
 #include "kftrs.h"
 void O_00358350(CPU *restrict, u8 *restrict);
-HF(KfTRS2Matrix) {
+static void kftrs_old(CPU *restrict c, u8 *restrict m) {
     static int mode = -1; if (mode < 0) { mode = cfg("NOKFTRS") ? 0 : cfg("KFTRSCHK") ? 2 : 1; LOG("KfTRS2Matrix: %s\n", mode == 0 ? "original" : mode == 2 ? "check" : "native"); }
     if (!mode) { O_00358350(c, m); return; }
 #ifndef __vita__
@@ -845,6 +877,38 @@ HF(KfTRS2Matrix) {
         return; }
 #endif
     kftrs(c, m); }
+/* _kfmDrawModelBody (0x3563f0): host/kfbody.h, the same packets in C. NOKFBODY.txt = original. PC KFBODYCHK=<n>: every n-th call runs the
+   original and the native one from the same state (ticks held off), all guest RAM + scratchpad compared except the dead stack below sp, and r2/r3 */
+/* DRAWTIME.txt (test): game-core time of the model tree walk (KfmDrawModelTreeLoop, outermost calls, inclusive), of the
+   view checks and of the body builds inside it, ms a frame, printed every 300 frames. 1: only the tree walk; 2: all three (the timer calls add to the walk). */
+static int dt_on(void) { static int on = -1; if (on < 0) { const char *v = cfg("DRAWTIME"); on = v ? atoi(v) > 1 ? 2 : 1 : 0; } return on; }
+static u64 dt_us[3], dt_n[3]; static u32 dt_f0; static int dt_depth;
+static void dt_rep(void) { if (frames - dt_f0 < 300) return; u32 nf = frames - dt_f0; printf("-- drawtime %u frames, ms a frame: tree walk %.2f (%.1f calls), view checks %.2f (%.1f), body builds %.2f (%.1f)\n", nf,
+    dt_us[0] / 1000.0 / nf, (double)dt_n[0] / nf, dt_us[1] / 1000.0 / nf, (double)dt_n[1] / nf, dt_us[2] / 1000.0 / nf, (double)dt_n[2] / nf); dt_f0 = frames; memset(dt_us, 0, sizeof dt_us); memset(dt_n, 0, sizeof dt_n); }
+#include "kfbody.h"
+void O_003563f0(CPU *restrict, u8 *restrict);
+static void HKB(CPU *restrict c, u8 *restrict m);
+HF(_kfmDrawModelBody__FP6KfBodyPC8KfMatrixP112KfBufferMode) { if (dt_on() < 2) { HKB(c, m); return; } u64 t0 = now_us(); HKB(c, m); dt_us[2] += now_us() - t0; dt_n[2]++; }
+static void HKB(CPU *restrict c, u8 *restrict m) {
+    static int mode = -1; if (mode < 0) { mode = cfg("NOKFBODY") ? 0 : 1; LOG("_kfmDrawModelBody: %s\n", mode ? "native" : "original"); }
+    if (!mode) { O_003563f0(c, m); return; }
+#ifndef __vita__
+    static int every = -1; if (every < 0) every = getenv("KFBODYCHK") ? atoi(getenv("KFBODYCHK")) : 0;
+    static unsigned calls, cmp, bad; if (every > 0 && calls++ % every == 0) {
+        static u8 *r0, *r1, s0[0x4000], s1[0x4000]; static CPU cs, cr; if (!r0) r0 = malloc(RAM), r1 = malloc(RAM);
+        u32 sp = (u32)c->r[29].d[0]; int t0 = g_tick; cs = *c; memcpy(r0, m, RAM); memcpy(s0, spr, sizeof s0);
+        g_tick = 1 << 30; O_003563f0(c, m); int d1 = (1 << 30) - g_tick; cr = *c; memcpy(r1, m, RAM); memcpy(s1, spr, sizeof s1);
+        *c = cs; memcpy(m, r0, RAM); memcpy(spr, s0, sizeof s0);
+        g_tick = 1 << 30; kfbody(c, m); int d2 = (1 << 30) - g_tick; g_tick = t0 - d1; cmp++;
+        u32 lo = sp - 0x1000, first = ~0u, nd = 0; for (u32 a = 0; a < RAM; a += 4) if (memcmp(m + a, r1 + a, 4) && (a < lo || a >= sp)) { if (first == ~0u) first = a; nd++; }
+        int sd = memcmp(spr, s1, sizeof s1) != 0, rd = c->r[2].d[0] != cr.r[2].d[0] || c->r[3].d[0] != cr.r[3].d[0];
+        if (nd && bad < 3) printf("  sp %x, S (original, after): tag %x buf %x ntag %x nqw %x; 51dd90: %08x %08x\n", sp, *(u32 *)(r1 + sp - 28), *(u32 *)(r1 + sp - 24), *(u32 *)(r1 + sp - 20), *(u32 *)(r1 + sp - 16), *(u32 *)(r1 + 0x51dd90), *(u32 *)(r1 + 0x51dd94));
+        if (nd && bad < 3) { u32 k = 0; for (u32 a = 0; a < RAM && k < 8; a += 4) if (memcmp(m + a, r1 + a, 4) && (a < lo || a >= sp)) { k++; printf("  word %x: native %08x original %08x\n", a, *(u32 *)(m + a), *(u32 *)(r1 + a)); } }
+        if ((nd || sd || rd || d1 != d2) && bad++ < 20) printf("KFBODYCHK differs (call %u): %u words from %x, spr %d, r2/r3 %d, ticks %d/%d\n", calls, nd, first, sd, rd, d1, d2);
+        if (cmp % 2000 == 0) printf("KFBODYCHK: %u compared, %u differ\n", cmp, bad);
+        return; }
+#endif
+    kfbody(c, m); }
 /* KfGetPosture (0x352ce0): a model's pose for time f12 from its motion channels, written as C from the generated function: the same float
    operations in the same order, the same TICK points and stores, the children IzF32U32 / _binarySearch / IzU32F32 inline. Registers left
    as the original leaves them where callers can see them: r2 = 1, f12 = (float bits of) FTOI(t); the f20-f23 saves below sp are written.
@@ -908,7 +972,79 @@ HF(Damage__7CPlayerFP7IzPointP10SPowerData) {
     if (god) { u32 ty = (u32)LBU(m, (u32)c->r[6].d[0] + 12); if (god == 2 || (ty != 7 && ty != 8)) { static u32 n; if (n++ < 20 || n % 100 == 0) printf("-- GOD: hit %u refused (power type %u) frame %u\n", n, ty, frames); RET(3); return; } }
 #endif
     O_0024e010(c, m); }
-HF(KfCheckViewVolume) {
+void O_00356720(CPU *restrict, u8 *restrict);
+#include "kftree.h"
+static void HKT(CPU *restrict c, u8 *restrict m) {      /* host/kftree.h; NOKFTREE.txt = original */
+    static int on = -1; if (on < 0) { on = !cfg("NOKFTREE"); LOG("KfmDrawModelTreeLoop: %s\n", on ? "native" : "original"); }
+    if (!on) { O_00356720(c, m); return; }
+#ifndef __vita__
+    static int every = -1; if (every < 0) every = getenv("KFTREECHK") ? atoi(getenv("KFTREECHK")) : 0;
+    static unsigned calls, cmp, bad; if (every > 0 && calls++ % every == 0) {
+        static u8 *r0, *r1, s0[0x4000], s1[0x4000]; static CPU cs; if (!r0) r0 = malloc(RAM), r1 = malloc(RAM);
+        u32 sp = (u32)c->r[29].d[0]; int t0 = g_tick; cs = *c; memcpy(r0, m, RAM); memcpy(s0, spr, sizeof s0);
+        g_tick = 1 << 30; O_00356720(c, m); int d1 = (1 << 30) - g_tick; memcpy(r1, m, RAM); memcpy(s1, spr, sizeof s1);
+        *c = cs; memcpy(m, r0, RAM); memcpy(spr, s0, sizeof s0);
+        g_tick = 1 << 30; kftree(c, m); int d2 = (1 << 30) - g_tick; g_tick = t0 - d1; cmp++;
+        u32 lo = sp - 0x1000, first = ~0u, nd = 0; for (u32 a = 0; a < RAM; a += 4) if (memcmp(m + a, r1 + a, 4) && (a < lo || a >= sp)) { if (first == ~0u) first = a; nd++; }
+        int sd = memcmp(spr, s1, sizeof s1) != 0;
+        if ((nd || sd || d1 != d2) && bad++ < 20) printf("KFTREECHK differs (call %u): %u words from %x, spr %d, ticks %d/%d\n", calls, nd, first, sd, d1, d2);
+        if (cmp % 1000 == 0) printf("KFTREECHK: %u compared, %u differ, last one %d ticks\n", cmp, bad, d1);
+        return; }
+#endif
+    kftree(c, m); }
+/* one native game function: NO<sw>.txt = the original; PC <sw>CHK=<n>: every n-th call runs original and native from the same state and compares
+   all guest RAM (except the dead stack below sp), the scratchpad, r2 (nor2: a float function), f0 (nof0: an integer function whose callers do not read it) and the ticks */
+typedef struct { const char *sw; GuestFn o, n; int nor2, nof0; int on, every; unsigned calls, cmp, bad; } P2; void O_002bfae0(CPU *restrict, u8 *restrict); void O_002bce70(CPU *restrict, u8 *restrict);
+static void p2_first(P2 *p) { char b[32]; snprintf(b, sizeof b, "NO%s", p->sw); p->on = cfg(b) ? 1 : 2;
+#ifndef __vita__
+    snprintf(b, sizeof b, "%sCHK", p->sw); if (cfg(b)) p->every = atoi(cfg(b)), p->on = 3;
+#endif
+}
+#ifndef __vita__
+static void p2_chk(P2 *p, CPU *c, u8 *m) {
+    static int in; if (in || p->calls++ % p->every) { p->n(c, m); return; } in = 1;
+    static u8 *r0, *r1, s0[0x4000], s1[0x4000]; if (!r0) r0 = malloc(RAM), r1 = malloc(RAM);
+    u32 sp = (u32)c->r[29].d[0], lo = sp - 0x1000, nd = 0, first = 0; int t0 = g_tick; CPU cs = *c, cr; memcpy(r0, m, RAM); memcpy(s0, spr, sizeof s0);
+    g_tick = 1 << 30; p->o(c, m); int d1 = (1 << 30) - g_tick; cr = *c; memcpy(r1, m, RAM); memcpy(s1, spr, sizeof s1);
+    *c = cs; memcpy(m, r0, RAM); memcpy(spr, s0, sizeof s0); g_tick = 1 << 30; p->n(c, m); int d2 = (1 << 30) - g_tick; g_tick = t0 - d1; p->cmp++;
+    if (memcmp(m, r1, RAM)) for (u32 a = 0; a < RAM; a += 4) if (memcmp(m + a, r1 + a, 4) && (a < lo || a >= sp)) { if (!nd++) first = a; }
+    int sd = memcmp(spr, s1, sizeof s1) != 0, rd = !p->nor2 && c->r[2].d[0] != cr.r[2].d[0], fd = !p->nof0 && F2U(c->f[0]) != F2U(cr.f[0]);
+    if (nd || sd || rd || fd || d1 != d2) { if (p->bad++ < 10) printf("%sCHK differs (call %u): %u words from %x, spr %d, r2 %x/%x, f0 %d, ticks %d/%d\n", p->sw, p->calls, nd, first, sd, (u32)c->r[2].d[0], (u32)cr.r[2].d[0], fd, d2, d1); }
+    if (p->cmp % 50 == 0) printf("%sCHK: %u compared, %u differ (last: r2 %x, %d ticks)\n", p->sw, p->cmp, p->bad, (u32)c->r[2].d[0], d1);
+    in = 0; }
+#define P2RUN(p) if (!p.on) p2_first(&p); if (__builtin_expect(p.on == 2, 1)) p.n(c, m); else if (p.on == 1) p.o(c, m); else p2_chk(&p, c, m)
+#else
+#define P2RUN(p) if (!p.on) p2_first(&p); if (__builtin_expect(p.on == 2, 1)) p.n(c, m); else p.o(c, m)
+#endif
+#include "kfcol.h"
+#include "kftrs2.h"
+static void kftrs_new(CPU *restrict c, u8 *restrict m) { if (!kf_trs(c, m)) kftrs_old(c, m); }
+HF(KfTRS2Matrix) { static P2 p = {"KFTR2", kftrs_old, kftrs_new, 1, 1}; P2RUN(p); }
+HF(_collisionStackCheckS_M__FP12ColStackListP17IzCollisionSphereP12ColDataModelP13ColDataObject) { static P2 p = {"KFCOL", O_002bfae0, kfcol_sm, 0, 1}; P2RUN(p); }
+HF(_colLinkCheckStackData__FP12ColLinkLevelP17IzCollisionSphereP12ColStackList) { static P2 p = {"KFCOD", O_002bce70, kfcol_data, 0, 1}; P2RUN(p); }
+#include "kfdbl.h"
+#ifndef __vita__
+/* FDSTRESS=<n> (PC): both functions of kfdbl.h against the originals on n random inputs of every size */
+static void fd_stress(CPU *c, u8 *m, u32 n) { static int in; if (in) return; in = 1; CPU s = *c; int t0 = g_tick; u64 x = 88172645463325252ull; u32 bad = 0, nat = 0;
+    for (u32 i = 0; i < n; i++) { x ^= x << 13; x ^= x >> 7; x ^= x << 17; u64 a = x >> (i * 7 % 64), b = x * 0x9e3779b97f4a7c15ull >> (i * 11 % 64), y = i % 5 == 0 ? a & ~0xffffffffull : i % 5 == 1 ? a | 0x80000000u : a;
+        *c = s; c->r[4].d[0] = y; g_tick = 1 << 30; O_00366d10(c, m); u32 f = F2U(c->f[0]); int t = g_tick; *c = s; c->r[4].d[0] = y; g_tick = 1 << 30; kf_floatdisf(c, m); nat += y && !(y >> 53);
+        if (F2U(c->f[0]) != f || g_tick != t) if (bad++ < 10) printf("FDSTRESS %llx: %08x/%08x ticks %d/%d\n", (unsigned long long)y, F2U(c->f[0]), f, (1 << 30) - g_tick, (1 << 30) - t);
+        if (!b) continue; *c = s; c->r[4].d[0] = a; c->r[5].d[0] = b; g_tick = 1 << 30; O_00366180(c, m); u64 q = c->r[2].d[0], r = c->r[3].d[0]; t = g_tick; *c = s; c->r[4].d[0] = a; c->r[5].d[0] = b; g_tick = 1 << 30; kf_udivdi3(c, m);
+        if (c->r[2].d[0] != q || c->r[3].d[0] != r || g_tick != t) if (bad++ < 10) printf("FDSTRESS %llx / %llx: %llx/%llx r3 %llx/%llx\n", (unsigned long long)a, (unsigned long long)b, (unsigned long long)c->r[2].d[0], (unsigned long long)q, (unsigned long long)c->r[3].d[0], (unsigned long long)r); }
+    *c = s; g_tick = t0; printf("FDSTRESS: %u inputs (%u native conversions), %u differ\n", n, nat, bad); fflush(stdout); in = 0; }
+#endif
+HF(__floatdisf) {
+#ifndef __vita__
+    { static int st = -1; if (st < 0) { st = getenv("FDSTRESS") ? atoi(getenv("FDSTRESS")) : 0; if (st) fd_stress(c, m, st); } }
+#endif
+    static P2 p = {"FDISF", O_00366d10, kf_floatdisf, 1}; P2RUN(p); }
+HF(__udivdi3) { static P2 p = {"UDIV", O_00366180, kf_udivdi3}; P2RUN(p); }
+HF(KfmDrawModelTreeLoop__FPC7KfModelP8KfMatrixP8KfMatrix12KfBufferMode) {
+    if (!dt_on() || dt_depth) { HKT(c, m); return; }
+    dt_depth = 1; u64 t0 = now_us(); HKT(c, m); dt_us[0] += now_us() - t0; dt_n[0]++; dt_depth = 0; dt_rep(); }
+static void HKCV(CPU *restrict c, u8 *restrict m);
+HF(KfCheckViewVolume) { if (dt_on() < 2) { HKCV(c, m); return; } u64 t0 = now_us(); HKCV(c, m); dt_us[1] += now_us() - t0; dt_n[1]++; }
+static void HKCV(CPU *restrict c, u8 *restrict m) {
     static int mode = -1; if (mode < 0) { mode = cfg("NOKFCV") ? 0 : cfg("KFCVCHK") ? 2 : 1; LOG("KfCheckViewVolume: %s\n", mode == 0 ? "original" : mode == 2 ? "check" : "native"); }
     u32 n = (u32)c->r[7].d[0]; u8 *po, *pm, *pi, *pp;
     if (!mode || n - 1 >= 1024 || g_tick < (int)(2 * n) || !(po = kfp(m, (u32)c->r[4].d[0], 16 * n)) || !(pi = kfp(m, (u32)c->r[6].d[0], 16 * n))
@@ -974,6 +1110,43 @@ HF(__ct__9StageMainFP6MlTaskssssPUs) { const char *e = cfg("STAGE"); int s = (s1
     static int used; if (used++) e = 0;      /* only the first stage start: later areas and levels load as the game says (whole-level bot runs) */
     if (e && sscanf(e, "%d %d %d", &s, &a, &l) >= 1) { c->r[6].d[0] = s; c->r[7].d[0] = a; c->r[8].d[0] = l; printf("-- STAGE: starting at stage %d area %d local %d\n", s, a, l); }
     O_002ed620(c, m); }
-HF(KfpSetHyTextureVertex) { static u32 sv[4096]; u32 v = A(1); int n = hud_squeeze(c, 0x18, sv); O_00355a40(c, m); hud_restore(c, 0x18, sv, n, v); }
-HF(KfpSetHyPolygonVertex) { static u32 sv[4096]; u32 v = A(1); int n = hud_squeeze(c, 0x10, sv); O_00355c20(c, m); hud_restore(c, 0x10, sv, n, v); }
+/* Kfp packets (host/kfp.h): native by default, NOKFP.txt = original. PC KFPCHK=<n>: every n-th call of each runs both from the same state
+   (guest RAM minus the dead stack, scratchpad, r2/r3, ticks compared; KFPREC must be off). KFPREC.txt / =1 (test): vertices in kb_arena. */
+#include "kfp.h"
+void O_00355e00(CPU *restrict, u8 *restrict); void O_00355540(CPU *restrict, u8 *restrict);
+static void kfp_tex_(CPU *restrict c, u8 *restrict m) { kfp_setv(c, m, 1); } static void kfp_pol_(CPU *restrict c, u8 *restrict m) { kfp_setv(c, m, 0); }
+static void kfp_run(CPU *restrict c, u8 *restrict m, void (*orig)(CPU *restrict, u8 *restrict), void (*nat)(CPU *restrict, u8 *restrict), int k) {
+    static int on = -1; if (on < 0) { on = !cfg("NOKFP"); kfp_rec = on && cfg("KFPREC") != 0; LOG("Kfp packets: %s%s\n", on ? "native" : "original", kfp_rec ? ", vertices in kb_arena (KFPREC)" : ""); }
+    if (!on) { orig(c, m); return; }
+#ifndef __vita__
+    static int every = -1; if (every < 0) every = getenv("KFPCHK") ? atoi(getenv("KFPCHK")) : 0;
+    static unsigned calls[4], cmp, bad; if (every > 0 && !kfp_rec && calls[k]++ % every == 0) {
+        static u8 *r0, *r1, s0[0x4000], s1[0x4000]; static CPU cs, cr; if (!r0) r0 = malloc(RAM), r1 = malloc(RAM);
+        u32 sp = (u32)c->r[29].d[0]; int t0 = g_tick; cs = *c; memcpy(r0, m, RAM); memcpy(s0, spr, sizeof s0);
+        g_tick = 1 << 30; orig(c, m); int d1 = (1 << 30) - g_tick; cr = *c; memcpy(r1, m, RAM); memcpy(s1, spr, sizeof s1);
+        *c = cs; memcpy(m, r0, RAM); memcpy(spr, s0, sizeof s0);
+        g_tick = 1 << 30; nat(c, m); int d2 = (1 << 30) - g_tick; g_tick = t0 - d1; cmp++;
+        u32 lo = sp - 0x1000, first = ~0u, nd = 0; for (u32 a = 0; a < RAM; a += 4) if (memcmp(m + a, r1 + a, 4) && (a < lo || a >= sp)) { if (first == ~0u) first = a; nd++; }
+        int sd = memcmp(spr, s1, sizeof s1) != 0, rd = c->r[2].d[0] != cr.r[2].d[0] || c->r[3].d[0] != cr.r[3].d[0];      /* r29: the original leaves sp - 112 in it after a renew (callers keep their own) */
+        if (nd && bad < 3) { u32 n = 0; for (u32 a = 0; a < RAM && n < 8; a += 4) if (memcmp(m + a, r1 + a, 4) && (a < lo || a >= sp)) { n++; printf("  word %x: native %08x original %08x\n", a, *(u32 *)(m + a), *(u32 *)(r1 + a)); } }
+        if ((nd || sd || rd || d1 != d2) && bad++ < 20) printf("KFPCHK %d differs (call %u): %u words from %x, spr %d, regs %d (r2 %llx/%llx r3 %llx/%llx), ticks %d/%d\n", k, calls[k], nd, first, sd, rd, (unsigned long long)c->r[2].d[0], (unsigned long long)cr.r[2].d[0], (unsigned long long)c->r[3].d[0], (unsigned long long)cr.r[3].d[0], d1, d2);
+        if (cmp % 2000 == 0) printf("KFPCHK: %u compared, %u differ (calls %u %u %u %u)\n", cmp, bad, calls[0], calls[1], calls[2], calls[3]);
+        return; }
+#endif
+    nat(c, m); }
+HF(KfpSetHyTextureVertex) { static u32 sv[4096]; u32 v = A(1); int n = hud_squeeze(c, 0x18, sv); kfp_run(c, m, O_00355a40, kfp_tex_, 0); hud_restore(c, 0x18, sv, n, v); }
+HF(KfpSetHyPolygonVertex) { static u32 sv[4096]; u32 v = A(1); int n = hud_squeeze(c, 0x10, sv); kfp_run(c, m, O_00355c20, kfp_pol_, 1); hud_restore(c, 0x10, sv, n, v); }
+HF(KfpSetHyParticleVertex) { kfp_run(c, m, O_00355e00, kfp_setp, 2); }
+HF(_kfpEndDraw) { kfp_run(c, m, O_00355540, kfp_end, 3); }
+#include "kfstore.h"
+/* DPADLR (NODPADLR.txt = as on the PS2): D-pad Up = L2 (cast ninjutsu), Down = R2 (switch lock-on target) in play. The game's ninjutsu choice takes Up as Right
+   and Down as Left, so Left / Right still reach all three. Done on the copy of the pads only the player and the camera read (two pads, 32 bytes each: held,
+   pressed, released; then the sticks), right after the game fills it: menus and the pause screen read the pad elsewhere and keep the D-pad.
+   INVX.txt / INVY.txt: the right stick turns the camera the other way, left-right / up-down (s16 at +26 / +30, -128..127) */
+void O_00253cb0(CPU *restrict, u8 *restrict);
+HF(PadSystemProc__Fv) { O_00253cb0(c, m); static int off = -1, ix, iy; if (off < 0) off = cfg("NODPADLR") != 0, ix = cfg("INVX") != 0, iy = cfg("INVY") != 0;
+    for (int p = 0; p < 2; p++) { s16 *a = (s16 *)(m + 0x4a5910 + p * 32 + 24); if (ix) a[1] = -a[1]; if (iy) a[3] = -a[3]; }
+    if (off) return;
+    for (int p = 0; p < 2; p++) for (int k = 0; k < 3; k++) { u64 v; u8 *q = m + 0x4a5910 + p * 32 + k * 8; memcpy(&v, q, 8); if (!(v & 3)) continue;
+        if (v & 1) v |= 1ull << 40; if (v & 2) v |= 1ull << 41; v &= ~3ull; memcpy(q, &v, 8); } }
 void O_002b8e60(CPU *restrict, u8 *restrict); HF(Draw__14CPlayerMufflerFv) { static int off = -1; if (off < 0) off = cfg("NOSCARF") != 0; if (!off) O_002b8e60(c, m); }   /* NOSCARF: test switch */

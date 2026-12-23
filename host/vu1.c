@@ -4,7 +4,7 @@
 #define KI 0      /* which instance (vu1_b.h: 1); indexes what gs.c keeps per instance */
 #endif
 /* ---- VU1 ---- */
-u8 vm[0x4000]; static u32 vp[0x1000]; VU1 v1;
+u8 vm[0x4000]; static u32 vp[0x1000]; VU1 v1 = {.f = {{0, 0, 0, 1}}};      /* vf0 is the VU's constant (0, 0, 0, 1): the generated code sets it at entry, the C programs (kpk.h ...) only read it, and one of them can run first (movies) */
 u32 vtop, vitop; static struct { u64 at; u32 mac, clip; } fl[8];
 int dbgprog; int runno;
 #ifdef __vita__
@@ -19,10 +19,12 @@ static void vr_record(u32 a) { u32 h = 2166136261u, b = a, eop = 0; for (int n =
 static void xgkick_(u32 a); static u32 wpc[1024];
 static void kick_out(u32 a);
 void xgkick(u32 a) { if (threaded) { kick_out(a); return; } TBEG(2); xgkick_(a); TEND(2); }
-static void xgkick_(u32 a) { if (vr_rec) { vr_record(a); if (vr_reconly) return; } if (DIAG && getenv("KICKSCAN") && curprog_ == 2) { static int ks; u64 *q = (u64 *)(vm + (a & 0x3ff) * 16); u32 nl = q[0] & 0x7fff, nr = q[0] >> 60 ? q[0] >> 60 : 16; (void)nl; (void)nr; for (u32 i = 1; i < 700; i++) { u32 ad = (a + i) & 0x3ff, *w = (u32 *)(vm + ad * 16); if (w[0] == 0x7fffffff && w[1] == 0x7fffffff && ks++ < 60) printf("kickscan run %d kick %x qw %x (+%u) %08x %08x %08x %08x written by pc %x run %u; neighbours %x %x\n", runno, a, ad, i, w[0], w[1], w[2], w[3], wpc[ad] & 0xfff, wpc[ad] >> 12, wpc[(ad - 1) & 0x3ff] & 0xfff, wpc[(ad - 2) & 0x3ff] & 0xfff); } } struct Gif *G = &gif[0]; G->loop = 0; stat_kick++; if (dbgprog && curprog_ == 2) { u64 *q = (u64 *)(vm + (a & 0x3ff) * 16); printf("kick %x tag %016llx %016llx  first %08x %08x %08x %08x | %08x %08x %08x %08x\n", a, (unsigned long long)q[0], (unsigned long long)q[1], ((u32*)q)[4], ((u32*)q)[5], ((u32*)q)[6], ((u32*)q)[7], ((u32*)q)[8], ((u32*)q)[9], ((u32*)q)[10], ((u32*)q)[11]); if (q[0] >> 60 == 3) for (int k = 0; k < 6; k++) { u32 *w = (u32 *)(vm + ((a + 3 + k * 3) & 0x3ff) * 16); printf("    xyz %08x %08x %08x %08x  prim %x pmode %llx ac %llx\n", w[0], w[1], w[2], w[3], prim, (unsigned long long)g[0x1b], (unsigned long long)g[0x1a]); } } for (u32 n = 0; n < 1024; ) { u32 a0 = a & 0x3ff, m = 0x400 - a0, r = gif_bulk(G, vm + a0 * 16, m < 1024 - n ? m : 1024 - n); if (r >> 31) return; n += r; a += r; } printf("xgkick without an end\n"); }
+static void xgkick_(u32 a) {
+    if (vr_rec) { vr_record(a); if (vr_reconly) return; } if (DIAG && getenv("KICKSCAN") && curprog_ == 2) { static int ks; u64 *q = (u64 *)(vm + (a & 0x3ff) * 16); u32 nl = q[0] & 0x7fff, nr = q[0] >> 60 ? q[0] >> 60 : 16; (void)nl; (void)nr; for (u32 i = 1; i < 700; i++) { u32 ad = (a + i) & 0x3ff, *w = (u32 *)(vm + ad * 16); if (w[0] == 0x7fffffff && w[1] == 0x7fffffff && ks++ < 60) printf("kickscan run %d kick %x qw %x (+%u) %08x %08x %08x %08x written by pc %x run %u; neighbours %x %x\n", runno, a, ad, i, w[0], w[1], w[2], w[3], wpc[ad] & 0xfff, wpc[ad] >> 12, wpc[(ad - 1) & 0x3ff] & 0xfff, wpc[(ad - 2) & 0x3ff] & 0xfff); } } struct Gif *G = &gif[0]; G->loop = 0; stat_kick++; if (dbgprog && curprog_ == 2) { u64 *q = (u64 *)(vm + (a & 0x3ff) * 16); printf("kick %x tag %016llx %016llx  first %08x %08x %08x %08x | %08x %08x %08x %08x\n", a, (unsigned long long)q[0], (unsigned long long)q[1], ((u32*)q)[4], ((u32*)q)[5], ((u32*)q)[6], ((u32*)q)[7], ((u32*)q)[8], ((u32*)q)[9], ((u32*)q)[10], ((u32*)q)[11]); if (q[0] >> 60 == 3) for (int k = 0; k < 6; k++) { u32 *w = (u32 *)(vm + ((a + 3 + k * 3) & 0x3ff) * 16); printf("    xyz %08x %08x %08x %08x  prim %x pmode %llx ac %llx\n", w[0], w[1], w[2], w[3], prim, (unsigned long long)g[0x1b], (unsigned long long)g[0x1a]); } } for (u32 n = 0; n < 1024; ) { u32 a0 = a & 0x3ff, m = 0x400 - a0, r = gif_bulk(G, vm + a0 * 16, m < 1024 - n ? m : 1024 - n); if (r >> 31) return; n += r; a += r; } printf("xgkick without an end\n"); }
 int vu_trace; static int bviold = -1; u32 vu_curmac;
 typedef struct { u32 pc, vi[16]; float f[32][4], acc[4]; } TrE; static TrE *trb[2]; static u32 trn[2]; static int trw = -1;     /* VUTRACE: per-pair states of both runs */
-void tr_put(u32 pc, const u32 *vi, float (*f)[4], const float *acc) { if (trw < 0 || trn[trw] >= 20000) return; TrE *e = &trb[trw][trn[trw]++]; e->pc = pc; memcpy(e->vi, vi, 64); e->vi[0] = 0; memcpy(e->f, f, sizeof e->f); memcpy(e->acc, acc, 16); }
+static void vr_cov(u32 pc, const u32 *vi);
+void tr_put(u32 pc, const u32 *vi, float (*f)[4], const float *acc) { vr_cov(pc, vi); if (trw < 0 || trn[trw] >= 20000) return; TrE *e = &trb[trw][trn[trw]++]; e->pc = pc; memcpy(e->vi, vi, 64); e->vi[0] = 0; memcpy(e->f, f, sizeof e->f); memcpy(e->acc, acc, 16); }
 /* code images: each program is uploaded from pair 0; an image is the code up to the furthest upload, keyed by its hash.
    VUDUMP=1 writes each image with the entry points and jump-register targets seen, for tools/vurec.py. */
 static struct Img { u32 h, n, code[0x1000]; u8 ent[0x800], jr[0x800]; } img[32]; static int nimg, cimg = -1, vp_dirty = 1; static u32 vp_hi = 0x800;
@@ -80,6 +82,42 @@ static void world_ref(u32 pc) {
         if (wref.n % 20000 == 0) printf("world ref: %u vertices; fields off: STQ %u (worst %u ulp), RGBA %u (worst %u), XYZF %u (worst %u /16 px)\n", wref.n, wref.bad[0], wref.worst[0], wref.bad[1], wref.worst[1], wref.bad[2], wref.worst[2]); }
 }
 #endif
+#include "wpk.h"
+#include "kpk.h"
+#include "ksk.h"      /* before kpn.h: kps runs its lights list */
+#include "kco.h"
+static int kpn_hook(u32 pc); static int kpm_hook(u32 pc);      /* host/kpn.h, below */
+#ifndef __vita__
+/* WPKCHK=1 (with VUINTERP=0a84753a): run wpk.h's C modes beside the microcode from each mode entry to 0x2da, compare VU memory + registers */
+static struct { int on, act; u32 t, prev; u8 m[0x4000]; VU1 r; u64 n[0x800], bad[0x800], skip[0x800]; } wpkc = {-1};
+static void wpk_chk(u32 pc) {
+    if (wpkc.on < 0) wpkc.on = getenv("WPKCHK") != 0;
+    if (wpkc.on && cimg >= 0) { static u64 ns; static u32 lh; if (img[cimg].h != lh && ns++ < 40) printf("wpkdbg img %08x pc %x\n", lh = img[cimg].h, pc); }
+    if (!wpkc.on || cimg < 0 || img[cimg].h != 0x0a84753au) return;
+    if (wpkc.act && pc == 0x2da) { wpkc.act = 0; int bad = memcmp(wpkc.m, vm, sizeof vm) != 0, bv = 0, bf = 0;
+        for (int i = 1; i < 16; i++) if ((wpkc.r.vi[i] & 0xffff) != (v1.vi[i] & 0xffff)) bv |= 1 << i;
+        for (int i = 1; i < 32; i++) if (memcmp(wpkc.r.f[i], v1.f[i], 16)) bf |= 1 << i;
+        if (bad || bv) { if (wpkc.bad[wpkc.t]++ < 3) { printf("wpk %x: vm %s vi %x vf %x", wpkc.t, bad ? "DIFF" : "ok", bv, bf); if (bad) for (int a = 0; a < 0x4000; a += 4) if (memcmp(wpkc.m + a, vm + a, 4)) { printf(" @%x.%d c %08x u %08x", a >> 4, a >> 2 & 3, *(u32 *)(wpkc.m + a), *(u32 *)(vm + a)); break; }
+            for (int i = 1; i < 16; i++) if (bv >> i & 1) printf(" vi%d c %x u %x", i, wpkc.r.vi[i] & 0xffff, v1.vi[i] & 0xffff); printf("\n"); } }
+        else if (bf) wpkc.n[0x7ff]++;
+        static u64 tot; if (++tot % 2000 == 0) { printf("wpk after %llu:", (unsigned long long)tot); for (int i = 0; i < 0x7ff; i++) if (wpkc.n[i] || wpkc.skip[i]) printf(" %x:%llu bad %llu skip %llu", i, (unsigned long long)wpkc.n[i], (unsigned long long)wpkc.bad[i], (unsigned long long)wpkc.skip[i]); printf(" (vf only %llu)\n", (unsigned long long)wpkc.n[0x7ff]); } }
+    if (!wpkc.act && pc != wpkc.prev + 1 && (pc == 0x134 || pc == 0x135 || pc == 0x24f || pc == 0x283 || pc == 0x284)) {
+        memcpy(wpkc.m, vm, sizeof vm); wpkc.r = v1; WP c = {wpkc.m, &wpkc.r, 0};
+        if (wp_mode(&c, pc)) wpkc.act = 1, wpkc.t = pc, wpkc.n[pc]++; else wpkc.skip[pc]++; }
+    wpkc.prev = pc; }
+#endif
+#ifdef __vita__
+static void vr_cov(u32 pc, const u32 *vi) { (void)pc; (void)vi; }
+#else
+/* VRCOV=<file> (PC diag): how often each pc of the recompiled microcode runs (what the native paths leave), written at every 500th frame */
+static void vr_cov(u32 pc, const u32 *vi);
+static void vr_cov_end(void) { u32 z[16] = {0}; vr_cov(~0u, z); }      /* the counts again at exit (the file is otherwise only written when microcode runs) */
+static void vr_cov(u32 pc, const u32 *vi) { static FILE *cf; static int on = -1, ae; static u64 cv[32][0x800]; static u32 lf, jt[32][0x800][16], jn[32][0x800][16]; if (on < 0) on = getenv("VRCOV") != 0;
+    if (!on || (cimg < 0 && pc != ~0u)) return; if (pc != ~0u) { pc &= 0x7ff; cv[cimg][pc]++;
+    { const u32 lo = img[cimg].code[pc * 2]; if (lo >> 25 == 0x24 || lo >> 25 == 0x25) { const u32 t = vi[lo >> 11 & 15] & 0x7ff; for (int k = 0; k < 16; k++) if (!jn[cimg][pc][k] || jt[cimg][pc][k] == t) { jt[cimg][pc][k] = t; jn[cimg][pc][k]++; break; } } } }      /* jr / jalr targets */
+    if (frames >= lf + 500 || !cf || pc == ~0u) { lf = frames; if ((cf = fopen(getenv("VRCOV"), "w"))) { for (int i = 0; i < nimg; i++) for (int j = 0; j < 0x800; j++) if (cv[i][j]) { fprintf(cf, "%08x %x %llu", img[i].h, j, (unsigned long long)cv[i][j]);
+        for (int k = 0; k < 16 && jn[i][j][k]; k++) fprintf(cf, " ->%x:%u", jt[i][j][k], jn[i][j][k]); fprintf(cf, "\n"); } fclose(cf); } if (pc == ~0u) return; if (!ae) { ae = 1; atexit(vr_cov_end); } } }
+#endif
 static void vurun(u32 pc) {
     if (bviold < 0) bviold = getenv("BVIOLD") ? atoi(getenv("BVIOLD")) : 0;
     if (vp_dirty) img_find(); if (cimg >= 0) img[cimg].ent[pc & 0x7ff] = 1;
@@ -91,6 +129,10 @@ static void vurun(u32 pc) {
         if (getenv("WMODE") && prog_sz[curprog_] == 0xc9ebc148u && (pc & 0x7ff) == 0x3d) { static u32 h[0x800][2]; static int nr; u32 t = v1.vi[2] & 0x7ff, nv = 0;
             for (u32 a = vtop; nv < 200; nv++) { u32 f; memcpy(&f, vm + ((a + nv * 3) & 0x3ff) * 16 + 12, 4); if (f & 0x8000) { nv++; break; } }
             h[t][0]++; h[t][1] += nv; if (++nr % 150 == 0) { printf("wmode after %d batches:", nr); for (int i = 0; i < 0x800; i++) if (h[i][0]) printf(" %x:%u (%u verts)", i, h[i][0], h[i][1]); printf("\n"); } }
+        /* WSUB=1 (with VUINTERP=<image>): the world/character programs' calls through a table (jalr), by caller pc and target, every 2000 */
+        if (getenv("WSUB") && cimg >= 0 && (img[cimg].h == 0x0a84753au || img[cimg].h == 0x05eb38d0u)) { u32 lo_ = vp[(pc & 0x7ff) * 2]; if ((lo_ >> 25 == 0x25 || lo_ >> 25 == 0x24) && (lo_ >> 11 & 15) != 15) { static u32 h[2][0x800][0x800 / 32]; static struct { u32 n, c, t, i; } L[256]; static int nl, nr; int im = img[cimg].h == 0x05eb38d0u; u32 t = v1.vi[lo_ >> 11 & 15] & 0x7ff;
+            int i; for (i = 0; i < nl && (L[i].c != (pc & 0x7ff) || L[i].t != t || L[i].i != (u32)im); i++); if (i == nl && nl < 256) L[nl].c = pc & 0x7ff, L[nl].t = t, L[nl++].i = im; if (i < 256) L[i].n++; (void)h;
+            if (++nr % 20000 == 0) { printf("wsub after %d:", nr); for (int j = 0; j < nl; j++) printf(" %s %x->%x:%u", L[j].i ? "chr" : "wld", L[j].c, L[j].t, L[j].n); printf("\n"); } } }
         /* CMODE=1 (with VUMODE=0): the character program's (05eb38d0) header dispatch at 0x3c: mode taken, mode 0x3e: vertices (3 qw: UV, position + flags, colour) up to a halt/header flag */
         if (getenv("CMODE") && cimg >= 0 && img[cimg].h == 0x05eb38d0u && (pc & 0x7ff) == 0x3c) { static u32 h[0x800][2], fr; static int nr; u32 t = v1.vi[2] & 0x7ff, nv = 0;
             if (t == 0x3e) for (u32 a = v1.vi[13]; nv < 340; nv++) { u32 f; memcpy(&f, vm + ((a + nv * 3 + 1) & 0x3ff) * 16 + 12, 4); if (f & 0x8000 && f & 0x1800) { nv++; break; } }
@@ -101,6 +143,9 @@ static void vurun(u32 pc) {
 #endif
 #ifndef __vita__
         if (getenv("ZDIAG") && curprog_ == 2 && ((pc & 0x7ff) == 0x9f || (pc & 0x7ff) == 0x4a)) { static int zn; float *t = v1.f[27]; if (fabsf(t[2]) < 1e-3f && zn++ < 12) printf("zdiag pc %x run %d vi13 %x vi8 %x vf27 %g %g %g %g vf17 %g %g %g %g vf28x %g vf31 %g %g %g %g\n", pc & 0x7ff, runno, v1.vi[13], v1.vi[8], t[0], t[1], t[2], t[3], v1.f[17][0], v1.f[17][1], v1.f[17][2], v1.f[17][3], v1.f[28][0], v1.f[31][0], v1.f[31][1], v1.f[31][2], v1.f[31][3]); }
+#endif
+#ifndef __vita__
+        wpk_chk(pc & 0x7ff);
 #endif
         pc &= 0x7ff; u32 lo = vp[pc * 2], up = vp[pc * 2 + 1]; u32 npc = pc + 1; vu_steps++; pchist[curprog_][pc]++; if (++steps > 200000) { printf("VU1 runaway at %x\n", pc); return; }
         int ft = up >> 16 & 31, fs = up >> 11 & 31, fd = up >> 6 & 31, de = up >> 21 & 15, op = up & 63, useI = up >> 31;
@@ -224,9 +269,13 @@ static void vurun(u32 pc); void vr_fallback(u32 pc) { vr_nfall++;
 static u32 vt_hk;      /* VUTIME: set when k_hook gathers this run natively */
 static void vr_endfl(void) { memset(fl, 0, sizeof fl); fl[0].at = 1; fl[0].clip = v1.clip; }
 static void (*img_fn[32])(u32); static u8 img_looked[32]; static u32 img_cmp[32], img_bad[32]; static int vr_mode = -1; static u32 vr_ncomp, vr_nbad, vr_nint;
+static u32 wp_run(u32 pc, u32 off);
 static void vu_go(u32 pc) {
     if (vr_mode < 0) vr_mode = getenv("VUMODE") ? atoi(getenv("VUMODE")) : 1;
     if (vp_dirty) { vs_load(); img_find(); if (vs_cur >= 0) vs_tab[vs_cur]->im = cimg; }
+#ifndef __vita__
+    inv_h = cimg >= 0 ? img[cimg].h : 0; inv_src(0); if (inv_on > 0 && gs_draw) inv[inv_at(0, inv_h)].runs++;      /* DRAWINV (gs.c) */
+#endif
     void (*f)(u32) = 0; if (cimg >= 0) { if (!img_looked[cimg]) { img_looked[cimg] = 1; printf("-- vu image %d = %08x\n", cimg, img[cimg].h); for (int i = 0; i < vr_ntab; i++) if (vr_tab[i].f && vr_tab[i].h == img[cimg].h && vr_tab[i].n == img[cimg].n) img_fn[cimg] = vr_tab[i].f; } f = img_fn[cimg]; }
 #ifndef __vita__
     { static FILE *wd; static int on = -1; static u32 seen, nrec, wimg = 0x0a84753au; if (on < 0) { on = getenv("WFDUMP") != 0; if (on) wd = fopen(getenv("WFDUMP"), "wb"); if (getenv("WFIMG")) wimg = strtoul(getenv("WFIMG"), 0, 16); }
@@ -257,7 +306,19 @@ static void vu_go(u32 pc) {
           if (frames - last >= 1000) { last = frames; for (int j = 0; j < nt; j++) if (t[j].us >= 20000) printf("-- vutime %p frame %u: %08x %03x %u runs %u us\n", (void *)t, frames, t[j].h, t[j].pc, t[j].n, t[j].us); printf("-- vutime %p skin declined %u\n", (void *)t, sk_decl); }
           return; } }
 #endif
-    if (vr_mode == 1) { TBEG(10 + cimg); f(pc); vr_endfl(); TEND(1); return; }
+    { static int on = -1, onc; if (on < 0) on = !cfg("NOWPKRUN"), onc = cfg("WPKCHR") != 0;      /* the world program in C (wp_run): default (a little faster on the Vita, same pictures), NOWPKRUN.txt = microcode. WPKCHR.txt (test): the character program too */
+      u32 h_ = img[cimg].h; if (vr_mode == 1 && (on && h_ == 0x0a84753au || onc && h_ == 0x05eb38d0u)) { TBEG(10 + cimg); u32 r = wp_run(pc, h_ == 0x05eb38d0u ? 0x44 : 0); if (r != ~0u) f(r);
+#ifndef __vita__
+        { static u64 n, nb, bat[0x800]; n++; if (r != ~0u) nb++, bat[r & 0x7ff]++; if (n % 100000 == 0) { printf("wprun %08x: %llu runs, %llu handed to microcode:", h_, (unsigned long long)n, (unsigned long long)nb); for (int i = 0; i < 0x800; i++) if (bat[i]) printf(" %x:%llu", i, (unsigned long long)bat[i]); printf("\n"); } }
+#endif
+ vr_endfl(); TEND(1); return; } }
+    if ((img[cimg].h == 0x1e56d13eu || img[cimg].h == 0x3f99ea14u) && vr_mode == 1) {      /* the Kfp programs (HUD, 2D, overlays; 3f99ea14 the mist) in C (host/kpk.h; strips by kpn.h): default, NOKPRUN.txt / NOKPRUN=1 the microcode (test) */
+        static int on = -1; if (on < 0) on = !cfg("NOKPRUN");
+        if (on) {
+            TBEG(10 + cimg); KC k = {vm, &v1, xgkick, &vu_curmac, vtop, img[cimg].h == 0x3f99ea14u, img[cimg].h == 0x3f99ea14u ? kpm_hook : kpn_hook}; u32 r = kp_go(&k, pc); if (r != ~0u) f(r); else v1.qn = v1.q, v1.qat = 0; vr_endfl(); TEND(1);
+            return; } }
+    if (vr_mode == 1) { TBEG(10 + cimg); f(pc); vr_endfl(); TEND(1);
+        return; }
     static u8 vm0[sizeof vm]; static __typeof__(v1) s0, s1; static struct { u64 at; u32 mac, clip; } fl0[8]; static u32 k1[256][2], nk1; static u8 vm1[sizeof vm];
     memcpy(vm0, vm, sizeof vm); s0 = v1; memcpy(fl0, fl, sizeof fl); u32 cm0 = vu_curmac, cm1;
     vr_rec = vr_reconly = 1; vr_nk = 0; f(pc); vr_endfl(); vr_reconly = 0; memcpy(k1, vr_k, sizeof k1); nk1 = vr_nk; s1 = v1; memcpy(vm1, vm, sizeof vm); cm1 = vu_curmac;
@@ -291,8 +352,45 @@ static struct { Gm *m; int bad, nst, nun; struct { u32 o, n, r; u16 a, k; u8 cl,
 static void gm_begin(u32 addr, u32 n); static void gm_done(void);
 static int kz_on = -1, kr_open, kch_on = -1;      /* klazy, kchain (k_hook) */
 #include "km_s.h"
+/* PATH2 (VIF DIRECT) as J_STRIP records: A+D (PACKED, every register 0xe / 0xf / PRIM) and REGLIST tags become op 3 (register, value) qws, IMAGE data op 5 (HWREG qws),
+   one record a tag (the GIF sets Q = 1 at each tag), PRE as op 2. Anything else (other PACKED registers, IMAGE, a packet cut between
+   two DIRECT commands): 0, sent as it is. p2_apply: the same records on the PC (gs_strip reads them on the Vita). Seen per picture: ZBUF / FOGCOL writes and the depth-clear sprites. PATH3 the same (vu_thread).
+   Off by default (P2R.txt / P2R=1 = on): on the Vita it cost up to 1 FPS (the GS core spends ~4% more on the records than on the raw packets). */
+static u32 *p2b, p2cap, p2_pre[4]; static int p2_cut;      /* records (grown to fit); cut: qws left in a tag cut at the end of the last DIRECT (> 0: IMAGE data, carried on as op 5; < 0: sent raw, the rest goes raw too).
+   p2_pre: when a chunk that began with carried IMAGE data still has to go raw, the IMAGE tag to send before it (word 0 = 0: none) */
+#ifndef VU_INST_B
+static int p3_cut;      /* the same for PATH3 (game-side GIF data, J_P3), one for both instances: GIF path 3 is one */
+#endif
+static u32 *p2_rec(const u8 *b, u32 n, int *cut) {
+    static int on = -1; if (on < 0) on = cfg("P2R") || cfg("P2REC");      /* P2REC: the PC test of the same records */ const u32 q = n / 16; u32 i = 0, *o; int ok = on && *cut >= 0 && q * 16 == n;
+    p2_pre[0] = 0; if (p2cap < 4 * (2 * q + 8)) { free(p2b); p2cap = 4 * (2 * q + 8) + 4096; p2b = aligned_alloc(16, p2cap * 4); } o = p2b;      /* REGLIST qws become 2 records: at most 2 q + headers */
+    if (*cut) { u32 m = (u32)(*cut < 0 ? -*cut : *cut); if (m > q) m = q;
+        if (*cut > 0) { o[0] = 5u << 28 | m; o[1] = o[2] = o[3] = 0; memcpy(o + 4, b, m * 16); o += 4 + 4 * m; }
+        if (*cut > 0) p2_pre[0] = m, p2_pre[1] = 2u << 26, p2_pre[2] = p2_pre[3] = 0;
+        i = m; *cut += *cut < 0 ? (int)m : -(int)m; if (i == q) return ok ? o : 0; }
+    while (i < q) { const u32 *t = (const u32 *)(b + i * 16); u32 l = t[0] & 0x7fff, fl = t[1] >> 26 & 3, nr = t[1] >> 28 ? t[1] >> 28 : 16; i++; if (!l) continue;
+        u64 rg = (u64)t[3] << 32 | t[2]; u32 nq = fl == 0 ? l * nr : fl == 1 ? (l * nr + 1) / 2 : l;
+        if (fl >= 2 && ok) { u32 m = i + nq > q ? q - i : nq; o[0] = 5u << 28 | m; o[1] = o[2] = o[3] = 0; memcpy(o + 4, b + i * 16, m * 16); o += 4 + 4 * m; i += m; if (m < nq) *cut = nq - m; continue; }      /* IMAGE: data qws, op 5 */
+        if (i + nq > q) { *cut = -(int)(nq - (q - i)); return 0; }
+        if (!ok) { i += nq; continue; }
+        if (fl == 0) for (u32 r = 0; r < nr; r++) { u32 x = rg >> r * 4 & 15; if (x != 0 && x != 1 && x != 5 && x < 14 && !(x == 2 && (rg >> (r + 1) % nr * 4 & 15) == 1)) ok = 0; }      /* ST only right before RGBAQ: its Q goes with it */ if (fl == 0 && ok) { int ad = 0, sq = 0; for (u32 r = 0; r < nr; r++) { u32 x = rg >> r * 4 & 15; ad |= x == 14; sq |= x == 1 || x == 2; } if (ad && sq) ok = 0; }      /* an A+D RGBAQ would change Q under pq */      /* ST only right before RGBAQ: its Q goes with it */
+        if (!ok) { i += nq; continue; }
+        if (fl == 0 && t[1] >> 14 & 1) { o[0] = 2u << 28; o[1] = 0; o[2] = t[1] >> 15 & 0x7ff; o[3] = 0; o += 4; }
+        u32 *h = o, pq = 0x3f800000; o += 4; h[0] = 3u << 28; h[1] = h[2] = h[3] = 0;      /* pq: Q, 1 at a tag's start */
+        if (fl == 0) for (u32 k = 0; k < nq; k++) { const u32 *w = (const u32 *)(b + (i + k) * 16); u32 r = rg >> (k % nr) * 4 & 15; if (r == 15) continue;      /* as gs.c gifqw: A+D; PRIM its low word; ST sets s, t, Q; RGBAQ the colour bytes; XYZ2 (ADC: XYZ3) */
+            if (r == 14) memcpy(o, w, 16); else if (r == 0) o[0] = w[0], o[1] = o[2] = o[3] = 0; else if (r == 2) { o[0] = w[0]; o[1] = w[1]; o[2] = 2; o[3] = 0; pq = w[2]; }
+            else if (r == 1) { o[0] = (w[0] & 255) | (w[1] & 255) << 8 | (w[2] & 255) << 16 | w[3] << 24; o[1] = pq; o[2] = 1; o[3] = 0; }
+            else { o[0] = (w[0] & 0xffff) | w[1] << 16;      /* gs.c vertex_ keeps x, y as u16 */ o[1] = w[2]; o[2] = w[3] >> 15 & 1 ? 13 : 5; o[3] = 0; } o += 4; h[0]++; }
+        else for (u32 k = 0; k < l * nr; k++) { u32 r = rg >> (k % nr) * 4 & 15; if (r >= 14) continue; const u32 *w = (const u32 *)(b + (i + k / 2) * 16 + k % 2 * 8); o[0] = w[0]; o[1] = w[1]; o[2] = r; o[3] = 0; o += 4; h[0]++; }
+        i += nq; }
+    if (!ok && *cut > 0) *cut = -*cut;      /* raw after all: the GS thread's GIF gets the tag, so the rest goes raw */
+    if (ok) p2_pre[0] = 0; return ok && o != p2b ? o : 0; }
+#ifndef __vita__
+static void p2_apply(const u32 *w, const u32 *e) { while (w < e) { u32 op = w[0] >> 28, c = w[0] & 0xffff; stq[2] = 1; w += 4; if (op == 2) { reg(0, w[-2]); continue; }
+    for (u32 j = 0; j < c; j++, w += 4) if (op == 5) { reg(0x54, (u64)w[1] << 32 | w[0]); reg(0x54, (u64)w[3] << 32 | w[2]); } else reg(w[2], (u64)w[1] << 32 | w[0]); } }
+#endif
 static void km_done(void); static int km_on(void); static int km_use(u32 addr, u32 n, int ci); static void km_unpack(Km *m, u32 r, int now); static void km_flush(void); static void km_rec(void); static void km_matks(void);
-static void vif(const u8 *b, u32 n);
+static void vif(const u8 *b, u32 n); extern u8 *kb_arena; static int vpl_play(VPl *p, u32 addr, const u32 *pc, u32 npc, u32 sw);
 #ifndef __vita__
 static u32 vref;      /* KMSTAT (PC diag): the model packet (0x4e) vif() is in, 0 outside */
 #endif
@@ -334,11 +432,27 @@ static int gm_use(u32 addr, u32 n) {
 #ifndef __vita__
     if (getenv("GMCHK")) { u32 h = 2166136261u; for (int i = 0; i < m->nsk; i++) for (u32 j = 0; j < m->sk[i].n; j++) h = (h ^ M[addr + m->sk[i].o + j]) * 16777619u; static u32 hs[GM_TAB]; u32 k = gm_slot(addr); static u32 ad[GM_TAB], bad, nc; if (ad[k] == addr && hs[k] != h && bad++ < 20) printf("gm: strip data at %x changed\n", addr); ad[k] = addr; hs[k] = h; if (++nc % 20000 == 0) printf("gm check: %u uses, %u changed\n", nc, bad); }
 #endif
-    gm_hits++; gu.m = m; gu.seg = gu.run = gu.lazy = 0; for (int i = 0; i < m->npc; i++) vif(M + addr + m->pc[i].o, m->pc[i].n);
+    gm_hits++; gu.m = m; gu.seg = gu.run = gu.lazy = 0; if (!vpl_play(&m->vpl[KI], addr, (const u32 *)m->pc, m->npc, 3)) for (int i = 0; i < m->npc; i++) { PMARK(0); vif(M + addr + m->pc[i].o, m->pc[i].n); PEND(); }
 #ifndef __vita__
     if (gu.seg != m->nseg && !gu.lazy) printf("gm: mesh %x ran %d of %d strips\n", addr, gu.seg, m->nseg);
 #endif
     gu.m = 0; return 1; }
+#ifndef __vita__
+/* SCRAMBLE=<bits> (PC): before each drawn chain the state it could have from the chain before is garbage: 1 VU1 code, 2 STCYCL, 4 VU1
+   registers, 8 VU1 data, 16 BASE / OFFSET / double buffer, 32 mode, mask, ROW, COL, 64 ITOP and TOP, 128 the program counter. Same pictures as without = the chain sets all it uses, so an instance needs nothing from the other one's chains */
+static void solo_swap(int to) { static struct { u32 vp[0x1000], hi, r[9], row[4], colr[4]; } S[2]; static int at; if (at == to) return;
+    __typeof__(&S[0]) a = &S[at], b = &S[to]; at = to; memcpy(a->vp, vp, sizeof vp); a->hi = vp_hi; u32 r[9] = {base, ofst, tops, dbf, cl, wl, vmask, vmode, itops}; memcpy(a->r, r, sizeof r); memcpy(a->row, row, 16); memcpy(a->colr, colr, 16);
+    memcpy(vp, b->vp, sizeof vp); vp_hi = b->hi; vp_dirty = 1; vs_cur = -1; memcpy(r, b->r, sizeof r); base = r[0]; ofst = r[1]; tops = r[2]; dbf = r[3]; cl = r[4]; wl = r[5]; vmask = r[6]; vmode = r[7]; itops = r[8]; memcpy(row, b->row, 16); memcpy(colr, b->colr, 16); }
+static void vif_scramble(int k) {
+    if (k & 1) { memset(vp, 0x5a, sizeof vp); vp_hi = 0x7ff; vp_dirty = 1; vs_cur = -1; cimg = -1; }
+    if (k & 2) cl = 3, wl = 7;
+    if (k & 4) { float z[4] = {0, 0, 0, 1}; u32 pc = v1.tpc; memset(&v1, 0x7e, sizeof v1); v1.tpc = pc; memcpy(v1.f[0], z, 16); v1.vi[0] = 0; }
+    if (k & 128) v1.tpc = 0x7ab;
+    if (k & 16) base = 0x2aa, ofst = 0x155, dbf = 1, tops = 0x3ff;
+    if (k & 32) vmode = 2, vmask = 0xa5a5a5a5, memset(row, 0x7e, 16), memset(colr, 0x7e, 16);
+    if (k & 64) itops = 0x3f, vitop = 0x77, vtop = 0x111;
+    if (k & 8) memset(vm, 0x7e, sizeof vm); }
+#endif
 static void vif(const u8 *b, u32 n) {
     u32 p = 0; struct { const u8 *b; u32 p, n; } rt = {0};      /* rt: where to go on after a reference (gs.c ref_tag) */
     for (;;) { if (p + 4 > n) { if (gr.m && rt.b) { if (gr.m == &km_gr) km_done(); else gm_done(); } if (!rt.b) break;
@@ -355,10 +469,26 @@ static void vif(const u8 *b, u32 n) {
 #ifndef __vita__
             if (cmd == 0x4e) vref = r[0];
 #endif
-            if (cmd == 0x4e) { if (gm_use(r[0], r[1])) p = n; continue; } w = r[2]; cmd = w >> 24 & 0x7f; num = w >> 16 & 255; imm = w & 0xffff; }
+            if (cmd == 0x4e) { PMARK(56); if (gm_use(r[0], r[1])) p = n; PEND(); continue; } w = r[2]; cmd = w >> 24 & 0x7f; num = w >> 16 & 255; imm = w & 0xffff; }
         else if (rt.b && cmd >= 0x40 && cmd < 0x60) { p = n; continue; }      /* model data holds no such commands (lite_skip): overwritten memory */
-        switch (cmd) { case 1: cl = imm & 255; wl = imm >> 8; continue; case 2: ofst = imm & 0x3ff; dbf = 0; tops = base; continue; case 3: base = imm & 0x3ff; continue; case 4: itops = imm & 0x3ff; continue; case 5: vmode = imm & 3; continue; case 0x14: case 0x15: gr.bad = 1; start(imm); continue; case 0x17: if (km.lz) km_unpack(km.lz, gu.run, 0); gr.nst++; gu.run++; start(-1); continue;
-        case 0x20: memcpy(&vmask, b + p, 4); p += 4; continue; case 0x30: memcpy(row, b + p, 16); p += 16; continue; case 0x31: memcpy(colr, b + p, 16); p += 16; continue;
+        switch (cmd) { case 1: cl = imm & 255; wl = imm >> 8; continue; case 2: ofst = imm & 0x3ff; dbf = 0; tops = base; continue; case 3: base = imm & 0x3ff; continue; case 4: itops = imm & 0x3ff; continue; case 5: vmode = imm & 3;
+#ifndef __vita__
+            { static u32 n, nz; n++; if (imm & 3) nz++; if (getenv("SCRAMBLE") && (n < 4 || (imm & 3 && nz < 4))) printf("STMOD %u\n", imm & 3); }
+#endif
+            continue; case 0x14: case 0x15: gr.bad = 1; start(imm); continue; case 0x17: if (km.lz) km_unpack(km.lz, gu.run, 0); gr.nst++; gu.run++; start(-1); continue;
+        case 0x4d: case 0x49: { const u8 *s = b + p; u32 k = imm; if (cmd == 0x49) { u32 r[2]; memcpy(r, b + p, 8); s = kb_arena + r[0] + 16; k = r[1]; p += 16; } else p += k * 16;
+            /* ours (host/kfbody.h NATREC): a model packet's blocks, inline (0x4d) or in kb_arena (0x49) = STCYCL 1,1 + UNPACK V4-32 to TOPS + MSCNT */
+            if (gs_draw) { PMARK(57); u32 d0 = tops & 0x3ff, n1 = k < 0x400 - d0 ? k : 0x400 - d0; memcpy(vm + d0 * 16, s, n1 * 16); memcpy(vm, s + n1 * 16, (k - n1) * 16); PEND(); }
+            cl = wl = 1; if (km.lz) km_unpack(km.lz, gu.run, 0); gr.nst++; gu.run++; start(-1); continue; }
+#ifndef __vita__
+        case 0x47: { u32 r[2]; memcpy(r, b + p, 8); p += 8; static u32 n, bad; n++; if (gs_draw && memcmp(vm + (r[1] & 0x3ff) * 16, M + r[0], (r[1] >> 16 & 255) * 16) && bad++ < 20) printf("SBCHK: qw %x + %u differs, image %08x, frame %u\n", r[1] & 0x3ff, r[1] >> 16 & 255, cimg >= 0 ? img[cimg].h : 0, frames);
+            if (n % 5000 == 0) printf("SBCHK: %u skipped uploads checked, %u differ\n", n, bad); continue; }      /* SBCHK (gs.c sb_same) */
+#endif
+        case 0x20: memcpy(&vmask, b + p, 4); p += 4;
+#ifndef __vita__
+            { static u32 n; if (getenv("SCRAMBLE") && n++ < 4) printf("STMASK %x\n", vmask); }
+#endif
+            continue; case 0x30: memcpy(row, b + p, 16); p += 16; continue; case 0x31: memcpy(colr, b + p, 16); p += 16; continue;
         case 0x4a: case 0x4b: case 0x4c: { u32 n8 = num ? num : 256, k = cmd != 0x4b ? n8 * 8 : 0;     /* 0x4b (ours, not the PS2's): an MPG whose code is already in place; 0x4c (ours): code in mpgc[next word] */ PMARK(39);
             const u8 *src = b + p; if (cmd == 0x4c) { u32 e; memcpy(&e, b + p, 4); src = mpgc[e].code; p += 4; }
             /* a step already seen from this state (0x4c: which entry; 0x4b: address and size, which move the code's end) */
@@ -376,6 +506,9 @@ static void vif(const u8 *b, u32 n) {
         case 0x50: case 0x51: { u32 k = imm ? imm : 65536;
 #ifdef __vita__
             if (threaded) { void p2_out(const u8 *, u32); if (p + k * 16 > n) k = (n - p) / 16; p2_out(b + p, k * 16); p += k * 16; continue; }
+#endif
+#ifndef __vita__
+            if (p + k * 16 <= n && getenv("P2REC")) { u32 *e = p2_rec(b + p, k * 16, &p2_cut); if (e) { p2_apply(p2b, e); p += k * 16; continue; } if (p2_pre[0]) gifqw(&gif[1], (const u8 *)p2_pre); }      /* P2REC=1 (PC): the Vita's PATH2 records */
 #endif
             for (u32 i = 0; i < k && p + 16 <= n; i++, p += 16) gifqw(&gif[1], b + p); continue; } }
         if (cmd >= 0x60) { int vn = cmd >> 2 & 3, vl = cmd & 3, us = imm >> 14 & 1; u32 a = (imm & 0x3ff) + (imm >> 15 ? tops : 0), k = num ? num : 256; int es = vl == 3 ? 2 : (4 >> vl) * (vn + 1); u32 cy = 0, q0 = p; if (!wl) { printf("wl 0\n"); wl = 1; }
@@ -416,14 +549,43 @@ static void vif(const u8 *b, u32 n) {
                 u32 *o = (u32 *)(vm + (a & 0x3ff) * 16); for (int j = 0; j < 4; j++) { int m = cmd & 0x10 ? vmask >> ((cy > 3 ? 3 : cy) * 8 + j * 2) & 3 : 0; if (m == 0) { if (vmode && vl != 3) { d[j] += row[j]; if (vmode == 2) row[j] = d[j]; } o[j] = d[j]; } else if (m == 1) o[j] = row[j]; else if (m == 2) o[j] = colr[cy > 3 ? 3 : cy]; }
                 a++; if (++cy == wl) { cy = 0; if (cl > wl) a += cl - wl; } else if (cl < wl && cy == wl) cy = 0; }
             p = q0 + ((p - q0 + 3) & ~3u); PEND(); } } }
+/* Cached meshes (gm, km): what is left of the packet (npc pieces: offset, bytes) holds the same commands every frame (~7000 a picture on lv8 a3),
+   so they are decoded once into a list; the data is still read from the game's memory. Anything but NOP, STCYCL, STMOD 0, STMASK, unpacks and
+   MSCNT: no list, vif() reads the packet as before. NOVPL = always vif(). */
+static void vpl_make(VPl *p, u32 addr, const u32 *pc, u32 npc, u32 sw) {      /* pc: npc pieces of sw words, offset and bytes first */
+    p->ok = 2; u32 cap = 0, n = 0, c = 0, w = 0; VOp *op = 0; p->hasmask = 0;
+    for (u32 i = 0; i < npc; i++) { u32 a = addr + pc[sw * i], e = a + pc[sw * i + 1]; if (e > RAM) goto no;
+        while (a + 4 <= e) { u32 x; memcpy(&x, M + a, 4); a += 4; const u32 cmd = x >> 24 & 0x7f, num = x >> 16 & 255 ? x >> 16 & 255 : 256, imm = x & 0xffff; VOp o = {0};
+            if (cmd == 0) continue; if (cmd == 1) { c = imm & 255; w = imm >> 8; continue; } if (cmd == 5) { if (imm & 3) goto no; continue; }
+            if (cmd == 0x20) { if (a + 4 > e) goto no; memcpy(&p->mask, M + a, 4); p->hasmask = 1; a += 4; continue; }
+            if (cmd == 0x17) o.t = 2;
+            else if (cmd >= 0x60 && !(cmd & 0x10) && w && c >= w) { const int vn = cmd >> 2 & 3, vl = cmd & 3, es = vl == 3 ? 2 : (4 >> vl) * (vn + 1); const u32 by = (num * es + 3) & ~3u; if (a + by > e) goto no;
+                o.st = c; o.w_ = w; o.a = imm & 0x3ff; o.rel = imm >> 15; if (cmd == 0x6c && (w == 1 || c == w)) o.src = a, o.n = num, o.st = c == w ? 1 : c; else o.t = 1, o.src = a - 4, o.n = 4 + by; a += by; }
+            else goto no;
+            if (n == cap) { VOp *z = realloc(op, (cap = cap ? cap * 2 : 64) * sizeof *op); if (!z) goto no; op = z; } op[n++] = o; } }
+    p->op = op; p->n = n; p->c_ = c; p->w_ = w; p->ok = 1; return;
+no: free(op); }
+static int vpl_play(VPl *p, u32 addr, const u32 *pc, u32 npc, u32 sw) {
+    static int on = -1; if (on < 0) on = !cfg("NOVPL"); if (!on || vmode) return 0;
+    if (!p->ok) vpl_make(p, addr, pc, npc, sw); if (p->ok != 1) return 0;
+#ifndef __vita__
+    if (getenv("VPLCHK")) { VPl q = {0}; vpl_make(&q, addr, pc, npc, sw); static u32 n, bad; n++; if (q.ok != 1 || q.n != p->n || memcmp(q.op, p->op, q.n * sizeof *q.op) || q.c_ != p->c_ || q.w_ != p->w_) { if (bad++ < 10) printf("VPLCHK: mesh %x (%s) list changed: ok %d n %u/%u\n", addr, gu.m ? "gm" : "km", q.ok, q.n, p->n); } free(q.op); if (n % 20000 == 0) printf("VPLCHK %u replays, %u changed\n", n, bad); }
+#endif
+    PMARK(58); const VOp *o = p->op, *e = o + p->n;
+    for (; o < e; o++) { if (o + 2 < e) __builtin_prefetch(M + o[2].src);
+        if (!o->t) { const u8 *s = M + o->src; u32 d = o->a + (o->rel ? tops : 0), st = o->st; for (u32 k = o->n; k; k--, s += 16, d += st) memcpy(vm + (d & 0x3ff) * 16, s, 16); }
+        else if (o->t == 2) { if (km.lz) km_unpack(km.lz, gu.run, 0); gr.nst++; gu.run++; start(-1); }
+        else { cl = o->st; wl = o->w_; vif(M + o->src, o->n); } }
+    if (p->w_) cl = p->c_, wl = p->w_; if (p->hasmask) vmask = p->mask; PEND(); return 1; }
 #ifdef __vita__
 static void k_close(void); static Ring qv, qg; static int vshadow;      /* this instance's input and output queues; vshadow: running another instance's chain for its VU1/VIF state only */
-void p2_out(const u8 *b, u32 n) { if (!vshadow) ring_put(&qg, J_P2, gs_draw, b, n, 0, 0); }
+void p2_out(const u8 *b, u32 n) { if (vshadow) return; u32 *e = p2_rec(b, n, &p2_cut); if (e) ring_put(&qg, J_STRIP, gs_draw, p2b, (u8 *)e - (u8 *)p2b, 0, 0); else if (p2_pre[0]) ring_put(&qg, J_P2, gs_draw, p2_pre, 16, b, n); else ring_put(&qg, J_P2, gs_draw, b, n, 0, 0); }
 static void kick_out_(u32 a);
 static void kick_out(u32 a) { TBEG(2); kick_out_(a); TEND(2); }
 /* the packet at a, repacked for gs_strip (gs.c): only what the VU programs send (strips of ST, RGBAQ, XYZF2; PRIM; A+D; NOP); anything else: 0, and the packet goes as it is */
 static int kick_strip(u32 a) {
-    static u32 kb[4 * 2100] __attribute__((aligned(16))); u32 *o = kb, *vh = 0, pend = 0, pv = 0, q = 0, eop = 0;
+    static u32 kb[4 * 2100] __attribute__((aligned(16)));
+    u32 *o = kb, *vh = 0, pend = 0, pv = 0, q = 0, eop = 0;
     #define VQ(x) ((const u32 *)(vm + ((x) & 0x3ff) * 16))
     while (!eop) { if (q >= 1024) return 0; const u32 *t = VQ(a + q); u32 l = t[0] & 0x7fff; eop = t[0] >> 15 & 1; q++; if (!l) continue;
         u32 nr = t[1] >> 28; if (t[1] >> 26 & 3 || t[1] >> 14 & 1 || q + l * (nr == 3 ? 3 : 1) > 1024) return 0;
@@ -458,12 +620,13 @@ static int vu_thread(SceSize n, void *a) { for (;;) { Rec *c = ring_get(&qv); co
         if ((c->type == J_VIF || c->type == J_VIFP) && c->flag == 1 && !vtl_on) { vtl_on = 1; ptl[(vtl_k * nvu + VU_INST) & 63][2] = now_us(); }
         if (c->type == J_FRAME) { ptl[(vtl_k++ * nvu + VU_INST) & 63][3] = now_us(); vtl_on = 0; }
         if (c->type == J_VIF || c->type == J_VIFP) { u32 len = c->len; VifP p = {0}; if (c->type == J_VIFP) { memcpy(&p, d, sizeof p); d = p.b; len = p.n; }
-            gs_draw = c->flag == 1; vshadow = c->flag == 2; TBEG(0); vif(d, len); km_flush(); k_close(); TEND(0); vshadow = 0; if (c->type == J_VIFP) { __sync_synchronize(); cpool_busy[p.k] = 0; } if (c->flag == 1) __sync_fetch_and_sub(&vu_pending, 1); }
-        else ring_put(&qg, c->type, c->flag, d, c->len, 0, 0); ring_pop(&qv, c); } return 0; }
+            gs_draw = c->flag == 1; vshadow = c->flag == 2; TBEG(0); vif(d, len); if (!p.more) { km_flush(); k_close(); } TEND(0); vshadow = 0; if (c->type == J_VIFP) { __sync_synchronize(); if (!p.more) cpool_busy[p.k] = 0; __sync_fetch_and_sub(&pie_open[p.k], 1); } if (c->flag == 1 && !p.more) __sync_fetch_and_sub(&vu_pending, 1); }      /* more: the chain goes on in the next record (gs.c pie_send) */
+        else { u32 *e = c->type == J_P3 ? p2_rec(d, c->len, &p3_cut) : 0;      /* PATH3: as records too (an IMAGE upload stays as it is) */
+            if (e) ring_put(&qg, J_STRIP, c->flag, p2b, (u8 *)e - (u8 *)p2b, 0, 0); else if (c->type == J_P3 && p2_pre[0]) ring_put(&qg, J_P3, c->flag, p2_pre, 16, d, c->len); else ring_put(&qg, c->type, c->flag, d, c->len, 0, 0); } ring_pop(&qv, c); } return 0; }
 #else
 static void kick_out(u32 a) { (void)a; }
 #endif
-/* ---- native world strips: the world program (image 0a84753a) in mode 0x3e, by hand. Called by the generated code at 0x3e (a strip batch
+/* ---- native world strips: the world program (image 0a84753a) in mode 0x3e, in our own code. Called by the generated code at 0x3e (a strip batch
    starts) and at 0x2c5 (a run resumes after a strip halted for more data); tools/vurec.py NATIVE. Each vertex is transformed once; triangles
    go out in view space (WHdr/WV, gs.c) for the GPU to clip, instead of the world program's near/guard-band clipping and its GIF strips.
    Only triangles wholly off one side of the screen, or wholly behind the near plane, are dropped here.
@@ -475,7 +638,7 @@ static void w_out(void) {
 #ifdef __vita__
     if (threaded) { if (!vshadow) ring_put(&qg, J_WORLD, gs_draw, &h, sizeof h, wtb, ws.nt * 3 * sizeof(WV)); } else be_world(&h, wtb);
 #else
-    w_draw(&h, wtb);
+    { u32 o = inv_ov; inv_ov = 1; inv_src(0); w_draw(&h, wtb); inv_ov = o; inv_src(0); }      /* DRAWINV source */
 #endif
     ws.nt = 0; }
 /* what the microcode has gathered in its output buffer (state writes from the other modes) goes to the GS first, as its 0x2b6 would */
@@ -483,6 +646,7 @@ static void w_flushbuf(void) {
     u32 d = WMU(6)[3] & 0xffff, st = WMU(d + 2)[3] & 0xffff; if (((v1.vi[12] ^ st) & 0x3ff) == 0) return;
     u32 nx = WMU(d)[3] & 0xffff; WMU(v1.vi[9])[0] = 0x8000 | v1.vi[10]; WMU(6)[3] = nx; v1.vi[12] = WMU(nx + 2)[3] & 0xffff; v1.vi[11] = WMU(nx + 4)[3] & 0xffff;
     xgkick(st); v1.vi[10] = 0; v1.vi[9] = v1.vi[12]; }
+#include "kpn.h"
 /* one vertex: the world program's float steps (world_ref checks them against the microcode); returns the off-screen bits */
 static inline u32 w_vert(const WK *K, u32 a, WV *o) {
     const float *P = WMQ(a); const s32 *C = (const s32 *)WMQ(a + 1), *T = (const s32 *)WMQ(a + 2); float t[3];
@@ -528,7 +692,7 @@ static void gm_done(void) {
 #ifndef __vita__
         { static u32 why[8]; why[gr.bad & 7]++; if (getenv("GMWHY")) printf("gm reject %x (%u bytes): reason %d; totals %u %u %u %u %u %u\n", m->addr, m->n, gr.bad, why[1], why[2], why[3], why[4], why[5], why[6]); }
 #endif
- gm_put(o); return; }      /* nseg 0: always the old way */
+ gm_put(o); return; }      /* nseg 0: never drawn from the pool */
     o->nseg = gc_.nseg; o->seg = malloc(o->nseg * sizeof(GmSeg)); memcpy(o->seg, gc_.seg, o->nseg * sizeof(GmSeg)); o->pc = malloc((nsk + 1) * sizeof *o->pc); o->sk = malloc(nsk * sizeof *o->sk); u32 at = 0;
     for (int i = 0; i < gr.nun; i++) if (!gr.un[i].keep) { if (gr.un[i].o > at) o->pc[o->npc].o = at, o->pc[o->npc++].n = gr.un[i].o - at; at = gr.un[i].o + gr.un[i].n; o->sk[o->nsk].o = gr.un[i].o; o->sk[o->nsk].r = gr.un[i].r; o->sk[o->nsk++].n = gr.un[i].n; }
     if (o->n > at) o->pc[o->npc].o = at, o->pc[o->npc++].n = o->n - at;
@@ -541,7 +705,9 @@ static void gm_out(const WK *K, const GmSeg *s) {
 #ifdef __vita__
     if (threaded) { if (!vshadow) ring_put(&qg, J_GM, gs_draw, &r, sizeof r, 0, 0); } else be_gm(&r);
 #else
+    u32 o = inv_ov; inv_ov = 2; inv_src(0);      /* DRAWINV source */
     const GV *v = gm_v + (s->i0 / (GM_NI / (GM_NV >> 16)) << 16); for (u32 i = 0; i < s->ni; i++) gm_vert(K, &v[gm_i[s->i0 + i]], &wtb[i % (3 * 1024)]), (i + 1) % (3 * 1024) == 0 ? (r.h.ntri = 1024, w_draw(&r.h, wtb)) : (void)0; if (r.h.ntri = s->ni % (3 * 1024) / 3) w_draw(&r.h, wtb);
+    inv_ov = o; inv_src(0);
 #endif
 }
 /* ---- skinned strips for the GPU (gs.c "sk"): image 81ffc7cd's strip modes 0x03e (rigid) and 0x0b6 (blend), entered at those blocks or at 0x36b
@@ -582,13 +748,48 @@ static void k_tokv(u32 i, KV *k, u16 *tg) { k->v = kr.v[i]; for (int j = 0; j < 
      2: min(colour * vm418 + colour * vm72 + vm417, 1) * vm63    3: colour * vm418 * vm63 */
 static int k_ci;
 static const u16 k_pb[4] = {0xb6, 0xe7, 0x8f, 0x9b}, k_pr[4] = {0x36b, 0x3d2, 0x2fa, 0x2bd};      /* blend entry, resume */
-/* not for the GPU path: point lights (the lights loop at 0x2f6), an alpha taken from elsewhere (vm67.z), cull table bits other than 0x4000 */
-static int k_decl(int ci) { if (ci == 3) return 0; if (ci < 2 && !(WMU(57)[3] & 0xffff) && (WMU(34)[0] & 0xffff)) return 1; return (WMU(67)[2] & 0xffff) || (WMU(58)[3] | WMU(59)[3]) & 0xbfff; }
+/* not for the GPU path: point lights (the lights loop at 0x2f6), an alpha taken from elsewhere (vm67.z > 1), cull table bits other than 0x4000.
+   vm67.z = 1 (lv7 a1): alpha = vm67.w = the lights' specular sum, 0 without point lights: k_hdr makes the alpha scale 0 */
+/* vm67.z = 1 and the vertex cache: a cached vertex (slot > 0) takes its alpha from its slot's saved vf24.x (vm 478 + slot). A vertex
+   stored without point lights saves 0 there (k_hook and km_call write that 0 as the microcode would); one stored by the microcode with
+   point lights may not: such a batch goes to the microcode. */
+static void k_a1st(s16 slot) { memset(WMQ((478 + (slot & 0x7fff)) & 0x3ff), 0, 16); }
+static int k_a1(u32 a, u32 step) {
+    if (!(WMU(63)[3] & 0x7fffffff)) return 0;
+    for (int n = 0; n < 1024; n++, a += step) { s16 slot = (s16)(WMU(a + 1)[3] & 0xffff);
+        if (slot < 0) k_a1st(slot); else if (slot > 0 && WMU((478 + slot) & 0x3ff)[0] & 0x7fffffff) return 1;
+        if (WMU(a)[3] & 0x8000) break; }
+    return 0; }
+static void k_a1res(u32 a, int mode, int ci) {      /* a halted batch goes on: it cannot go back to the microcode; PC counts would-be declines */
+    if (ci == 3 || (WMU(67)[2] & 0xffff) != 1) return;
+#ifndef __vita__
+    if (k_a1(a, mode ? 4 : 3)) { static u32 n; if (++n % 100 == 1) printf("KA1RES %u: a resumed alpha-1 batch reuses a slot with alpha\n", n); }
+#else
+    k_a1(a, mode ? 4 : 3);
+#endif
+}
+static int k_decl(int ci, int mode) { if (ci == 3) return 0;
+#ifndef __vita__
+    { static int fl = -1; if (fl < 0) fl = getenv("KSKFAKEL") ? atoi(getenv("KSKFAKEL")) : 0;      /* KSKFAKEL=1..5 (PC test): lights the game never sets, on 81ffc7cd batches (compare KSKALL=1 with and without NOKSK=1) */
+      if (fl && ci == 0) { static const float L[15][4] = {{0.3f, -0.8f, 0.5f, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0.4f, 0.2f, 0.1f, 0.3f}, {0.5f, 0.5f, 0.5f, 0.5f},
+              {0, 0, 0, 0}, {0, 0, 0, 1}, {1e9f, 0, 900, 0}, {0.6f, 0.1f, 0.1f, 0.2f}, {0.3f, 0.3f, 0.6f, 0.4f},
+              {0, 0, 0, 0}, {5, -3, 0, 1}, {0, 0, 0.02f, 0}, {0.1f, 0.5f, 0.2f, 0.1f}, {0.2f, 0.2f, 0.2f, 0.2f}};
+          for (int q = 0; q < 15; q++) memcpy(WMQ(88 + q), L[q], 16); WMU(88)[3] = 1; WMU(93)[3] = 2; WMU(98)[3] = 2; WMU(34)[0] = 0xe000;
+          if (fl == 2) { WMU(67)[2] = 1; WMQ(68)[2] = 0.2f; WMU(68)[3] = 0x5; WMU(66)[2] = 0; }      /* specular: alpha select 1, power bits, threshold; added to the diffuse */
+          if (fl == 4) { WMU(58)[3] = 0x4020; WMU(59)[3] = 0x0410; }      /* cull table bits other than 0x4000 */
+          if (fl == 5) { WMU(59)[3] = 0x2000 | 0x4000; WMU(34)[0] = 0; }      /* the back-facing side flagged 0x2000 (in the loop flags), no lights */
+          if (fl == 3) { WMU(67)[2] = 1; WMQ(68)[2] = 0.1f; WMU(68)[3] = 0x9; WMU(66)[2] = 1; } } }      /* specular kept apart (vf8 -> vf24) */
+#endif
+#ifndef __vita__
+    { static int all = -1; if (all < 0) all = getenv("KSKALL") ? atoi(getenv("KSKALL")) : 0; if (all >> ci & 1) return 1; }      /* KSKALL (PC test): every batch declined, bits by ci: 1 81ffc7cd (ksk.h), 2 302e9340 (kpn.h kind 5), 4 229c5d3d (kco.h); the only way to run those paths */
+#endif
+    if (ci < 2 && !(WMU(57)[3] & 0xffff) && (WMU(34)[0] & 0xffff)) return 1; const u32 as = WMU(67)[2] & 0xffff;
+    return as > 1 || (WMU(58)[3] | WMU(59)[3]) & 0xbfff || (as == 1 && k_a1((v1.vi[13] - 2) & 0x3ff, mode ? 4 : 3)); }
 static void k_hdr(SkHdr *h) {
     h->prim = WMU(31)[1] >> 15 & 0x7ff; h->unlit = (WMU(57)[3] & 0xffff) != 0; h->uvm = (WMU(14)[3] & 0xffff) != 0;
     u32 cf = WMU(58)[3] & 0x4000, cb = WMU(59)[3] & 0x4000; h->cull = (cf != 0) != (cb != 0);
     h->c26 = WMQ(26)[0]; for (int i = 0; i < 3; i++) h->k32[i] = WMQ(32)[i], h->k33[i] = WMQ(33)[i];
-    memcpy(h->L, WMQ(82), 16); memcpy(h->Lc, WMQ(83), 16); memcpy(h->amb, WMQ(69), 12); h->amb[3] = 0; memcpy(h->k418, WMQ(418), 16); memcpy(h->k63, WMQ(63), 16); memcpy(h->k37, WMQ(37), 16);
+    memcpy(h->L, WMQ(82), 16); memcpy(h->Lc, WMQ(83), 16); memcpy(h->amb, WMQ(69), 12); h->amb[3] = 0; memcpy(h->k418, WMQ(418), 16); memcpy(h->k63, WMQ(63), 16); if ((WMU(67)[2] & 0xffff) == 1) h->k63[3] = 0; memcpy(h->k37, WMQ(37), 16);
     memcpy(h->k66, WMQ(66), 8); memcpy(h->k67, WMQ(67), 8); memcpy(h->k68, WMQ(68), 8);
     if (k_ci >= 2) { h->unlit = 2; h->uvm = 0; memset(h->L, 0, 16); memset(h->Lc, 0, 16); memset(h->amb, 0, 16); memset(h->k66, 0, 8); memset(h->k67, 0, 8);
         if (k_ci == 3) h->cull = 0;
@@ -605,7 +806,7 @@ static struct { SkR r; float mt[SKP_NM][16]; int flag; u8 hh[256], nx[SKP_NM]; }
 static void k_send(void) {      /* the gathered record to the GS thread; also called by ring_put before anything else goes into qg */
     if (!kp.r.h.ni) return; SkR r = kp.r; kp.r.h.ni = 0; kvh = r.v0 + r.h.nv; kih = r.i0 + r.h.ni; r.vend = kvh; r.iend = kih; r.inst = KI;
     ring_put(&qg, J_SKR, kp.flag, &r, sizeof r, kp.mt, r.h.nm * 64); }
-static int k_ring(void) {      /* kr into the gathered record and the GPU rings; 0: the ring is full, send it the old way */
+static int k_ring(void) {      /* kr into the gathered record and the GPU rings; 0: the ring is full, send it as J_SKIN */
     const SkHdr *h = &kr.h; u8 map[24];
     int same = kp.r.h.ni && kp.flag == gs_draw && kp.r.h.nv + h->nv <= SKP_NV && kp.r.h.ni + h->ni <= SKP_NI;
     if (same) { const u32 *x = &kp.r.h.prim, *y = &h->prim; for (u32 i = 0; i < (sizeof(SkHdr) - offsetof(SkHdr, prim)) / 4; i++) if (x[i] != y[i]) { same = 0; break; } }      /* = memcmp == 0 */
@@ -660,7 +861,7 @@ static void k_out(void) {      /* the record to the GS; the strip's last vertice
         memcpy(b + o, kr.ix, kr.h.ni * 2); o += kr.h.ni * 2; ring_put(&qg, J_SKIN, gs_draw, &kr.h, sizeof kr.h, b, (o + 15) & ~15u); } }
     else be_skin(&kr.h, kr.mt[0], kr.v, kr.ix);
 #else
-    sk_draw(&kr.h, kr.mt[0], kr.v, kr.ix);
+    { u32 o = inv_ov; inv_ov = 3; inv_src(0); sk_draw(&kr.h, kr.mt[0], kr.v, kr.ix); inv_ov = o; inv_src(0); }      /* DRAWINV source */
 #endif
     }
 /* klazy: the record stays open between k_hook calls while the header words stay the same (records averaged 5 vertices), so the header, the
@@ -680,13 +881,19 @@ static void k_start(void) {
 #endif
 }
 #include "km.h"
+/* the batches k_hook declines (k_decl) of 81ffc7cd go to host/ksk.h; NOKSK.txt / NOKSK=1: the microcode (test) */
+static int ksk_on = -1;
+static int ksk_go(int ci, u32 pc) { WP c_ = {vm, &v1, xgkick, 0, 0}; return ci == 1 ? kps_hook(pc, 6) : ci == 2 ? kco_run(&c_, pc, vtop) : ksk_run(&c_, pc, vtop); }      /* the declined batches in C: 81ffc7cd ksk.h, 302e9340 kps (kpn.h kind 5), 229c5d3d kco.h */
+#define KSK_CI(ci) ((ci) <= 2)
 static int k_hook(u32 pc, int ci) {      /* ci: which program (k_ci) */
     const u32 pb = k_pb[ci], pr = k_pr[ci]; const int vc = ci >= 2; k_ci = ci;
     if (ks.on < 0) {
 #ifdef __vita__
         ks.on = !cfg("NOSKGPU");      /* NOSKGPU.txt: skinning by microcode instead of the GPU rings (the default, faster) */
+        ksk_on = !cfg("NOKSK");
 #else
-        ks.on = getenv("SKGPU") != 0;
+        ks.on = getenv("SKGPU") != 0 && !getenv("NOSKGPU");      /* NOSKGPU=1 also on the PC: all skinning by microcode (reference) */
+        ksk_on = !getenv("NOKSK");
 #endif
 #ifdef __vita__
         kz_on = threaded && !cfg("NOKLAZY");      /* NOKLAZY.txt (test) */
@@ -704,14 +911,15 @@ static int k_hook(u32 pc, int ci) {      /* ci: which program (k_ci) */
     km_epochk(); if (km.u) { int r = km_call(pc, pb, pr); if (r >= 0) return r; }      /* a cached packet (km) */
     u32 a, hdr = 0; int mode, chained = 0, hset = 0;
 entry:
-    if (pc == pr) { if (!ks.active) return 0; ks.active = 0; a = vtop; mode = ks.mode; if (km.on) km_cstart(pc, pr, a); if (ks.h800) goto header; }      /* halt with 0x800: a header waits at TOP */
+    if (pc == pr && !ks.active && KSK_CI(ci)) {      /* a halted batch of the microcode or of ksk: ksk goes on with it (0 if it was not a strip loop's halt) */
+        return ksk_on ? ksk_go(ci, pc) : 0; }
+    if (pc == pr) { if (!ks.active) return 0; ks.active = 0; a = vtop; mode = ks.mode; k_a1res(a, mode, ci); if (km.on) km_cstart(pc, pr, a); if (ks.h800) goto header; }      /* halt with 0x800: a header waits at TOP */
     else { if (pc != 0x3e && pc != pb) return 0;
-        if (k_decl(ci)) { sk_decl++;
-#ifndef __vita__
-            if (getenv("SKWHY")) { static u32 w[4]; w[0] += !(WMU(57)[3] & 0xffff) && (WMU(34)[0] & 0xffff); w[1] += (WMU(67)[2] & 0xffff) != 0; w[2] += ((WMU(58)[3] | WMU(59)[3]) & 0xbfff) != 0;
-                if (++w[3] % 20000 == 0) printf("skwhy %08x: %u declined: lights %u, alpha %u, cull %u (vm34.x %x, 67.z %x, 58.w %x, 59.w %x)\n", img[cimg].h, w[3], w[0], w[1], w[2], WMU(34)[0], WMU(67)[2], WMU(58)[3], WMU(59)[3]); }
-#endif
-            k_close(); ks.n = 0; memset(kc_gen, 0, sizeof kc_gen); memset(km.kron, 0, sizeof km.kron); km.ksl = 0; if (km.on) km.bad = 11; return 0; }
+        if (k_decl(ci, pc == pb)) { sk_decl++;
+            k_close(); ks.n = 0; memset(kc_gen, 0, sizeof kc_gen); memset(km.kron, 0, sizeof km.kron); km.ksl = 0; if (km.on) km.bad = 11;
+            if (KSK_CI(ci)) {
+                if (ksk_on) return ksk_go(ci, pc); }
+            return 0; }
         a = (v1.vi[13] - 2) & 0x3ff; mode = pc == pb; w_flushbuf(); if (WMU(30)[3]) ks.n = 0; if (km.on && !chained) km_cstart(pc, pr, a); }
 #ifndef __vita__
     if (vref && getenv("KMDUMP") && gs_draw) { static int nd; if (nd++ < 300) { u32 e = a, st = mode ? 4 : 3, nv = 0; for (;; e += st) { u32 f = WMU(e)[3] & 0xffff; nv++; if (f & 0x8000 && (f & 0x1800)) break; if (nv > 1024) break; }
@@ -753,7 +961,7 @@ entry:
                 for (int j = 1; j < 3; j++) { u32 k = W[j] & 0x3f; if (pi[k] < 0) { float m[16]; for (int c = 0; c < 4; c++) memcpy(m + c * 4, WMQ(960 + k + c), 16); pi[k] = k_addm(m, km.on ? km_src(1, k) : 0); } v->m[j] = pi[k]; } }
             if (vc) { float w = WMQ(a + step - 2)[3]; v->m[3] |= (u8)((w > 0 ? w < 1 ? w : 1 : 0) * 127.f + 0.5f) << 1; }
             vi = kr.h.nv++;
-            skst[4]++; if (slot < 0) { skst[3]++; u32 s = slot & 1023; KV *k = &kc_[s]; k_tokv(vi, k, km.kct[s]); for (int j = 1; j < 3; j++) if (k->v.w[j] == 0) k->v.m[j] = k->v.m[0]; kc_gen[s] = kr.rno;
+            skst[4]++; if (slot < 0) { skst[3]++; u32 s = slot & 1023; k_a1st(slot); KV *k = &kc_[s]; k_tokv(vi, k, km.kct[s]); for (int j = 1; j < 3; j++) if (k->v.w[j] == 0) k->v.m[j] = k->v.m[0]; kc_gen[s] = kr.rno;
                 km.kron[s] = 0; km.kco[s] = km.on ? km.m : 0; if (!km.on) km.nh = 0; else if (km.nrst < 2048) km.rst[km.nrst][0] = s, km.rst[km.nrst++][1] = vi; else km.bad = 7; } PEND(); }      /* m as k_addkv would give it */
         sk_nvert++;
         if (ks.n == 2 && !(fl & 0x4000)) {      /* the triangle ending here, unless the program's table drops it */
@@ -775,11 +983,66 @@ header:      /* as the microcode leaves it for the mode dispatch at 0x39 */
        instead of a return to the microcode and a new hook call (strips are 1-3 vertices: the call was most of the cost). Not when the
        hook would decline (it would have to return 0 from the other entry). */
     if (kch_on) { u32 j1 = v1.vi[8] & 15, j2 = WMU(j1)[1] & 0xffff;
-        if ((j2 == 0x3e || j2 == pb) && !k_decl(ci)) {
+        if ((j2 == 0x3e || j2 == pb) && !k_decl(ci, j2 == pb)) {
             v1.vi[1] = j1; v1.vi[2] = j2; pc = j2; chained = 1; goto entry; } }
     if (km.on) { k_close(); km_cend(1, hdr, hset, chained); }
     return 1; }
-int w_hook(u32 pc) {
+/* ---- the family library (init, header, state list, matrices, raw GS list, state block, block ends) of 12 programs in C (host/wpk.h), at their
+   entries (tools/vurec.py NATIVE, label 0x39). d: world pc - image pc; b: 0x60 more code before the world's 0x2b0 (checked: init and library
+   identical to the world's under this map, branch targets mapped). Returns as w_hook, or 3 = the run ends at v1.tpc. NOLIB.txt / NOLIB=1: microcode (test). ---- */
+#ifndef VU_INST_B
+static const struct { u32 h; s16 d; u8 b; u16 se[4]; } lib_t[] = {      /* se: the strip entries w_hook_ takes (tools/vurec.py NATIVE) */
+    {0x0a84753a, 0, 0, {0x03e, 0x2c5}}, {0x05eb38d0, 0x44, 0, {0x03e, 0x281}}, {0x81ffc7cd, -0x46, 1, {0x03e, 0x0b6, 0x36b}}, {0x302e9340, -0xad, 1, {0x03e, 0x0e7, 0x3d2}},
+    {0x229c5d3d, 0x2b, 1, {0x03e, 0x08f, 0x2fa}}, {0xfd0c0c3c, 8, 0, {0x03e, 0x09b, 0x2bd}}, {0xca421cac, -0x4e, 1, {0x03e, 0x3a8, 0x0ba}}, {0x72a7f8ed, 0x2f, 1, {0x03e, 0x32b, 0x08e}},
+    {0xbf94238b, 0x48, 0, {0x03e, 0x2b2, 0x07c}}, {0x4a9d3dcb, -0xc, 1, {0x03e, 0x366, 0x0aa}}, {0x2a690015, -0xf, 1, {0x03e, 0x369, 0x0ab}}, {0x6f16c1b3, -0xb1, 1, {0x03e, 0x40b, 0x0e9}}};
+#endif
+#ifndef PMR
+#define PMR(k, e) ({ PMARK(k); int r__ = (e); PEND(); r__; })      /* profile marker around an int expression */
+#define PMV(k, e) do { PMARK(k); e; PEND(); } while (0)
+#endif
+static int lib_hook(u32 pc, u32 cp, int li) {      /* li, cp: w_hook3's (it checked NOLIB and found the image); cp = wp_canon(pc) */
+    WP c_ = {vm, &v1, xgkick, (u32)(s32)lib_t[li].d, lib_t[li].b}, *c = &c_;
+#define LP(x) ((x) - c->off + (c->b && (x) >= 0x2b0 ? 0x60 : 0))
+    for (int first = 1;; first = 0, cp = wp_canon(c, pc)) { u32 n; switch (cp) {
+    case 0x000: PMV(67, wp_init(c)); v1.tpc = 0x35; return 3;
+    case 0x035: PMV(63, wp_hdr(c, vtop)); v1.vi[1] = v1.vi[8] & 15; v1.vi[2] = WMU(v1.vi[1])[1] & 0xffff; pc = v1.vi[2] & 0x7ff; break;      /* + 0x39 */
+    case 0x134: case 0x135: case 0x24f: case 0x283: case 0x284: if (!PMR(64, wp_mode(c, pc))) { if (first) return 0; printf("lib: %08x %x not known\n", img[cimg].h, pc); } pc = LP(0x2da); continue;
+    case 0x2da: if (!(n = PMR(65, wp_2da(c)))) return 2; if (n == 0x39) return 1; pc = n; continue;      /* 2: halted, the run goes on at 0x2c5 (NATIVE_END) */
+    case 0x2e6: n = wp_2e6(c); if (n == 0x39) return 1; pc = n; continue;
+    case 0x262: case 0x264: case 0x267: case 0x27c: return PMR(66, wp_262(c, pc)) ? 1 : 2;
+    case 0x2d4: v1.vi[15] = LP(0x2d6); wp_2b6(c); v1.tpc = LP(0x2d8); return 3;
+    default: if (first) return 0; printf("lib: %08x %x not known\n", img[cimg].h, pc); return 0; }
+        switch (wp_canon(c, pc)) { case 0x134: case 0x24f: case 0x262: case 0x283: case 0x2d4: continue; default: return 1; } }      /* after 0x35: a mode of the library, else the strips (0x39) */
+#undef LP
+}
+static int w_hook_(u32 pc);
+/* the family's glue in C too: the mode dispatch (0x39) runs the hooks itself, and a run that resumes at 0x2c5 with no strip pending reads its
+   header here. Both are only reads of VU memory, so when a hook declines (0) the microcode repeats them and goes on there. */
+static int w_lib(u32 cp);
+static int w_step(u32 pc, u32 cp, int li) { if (w_lib(cp)) return PMR(60, lib_hook(pc, cp, li)); for (int i = 0; i < 4; i++) if (lib_t[li].se[i] && lib_t[li].se[i] == pc) return PMR(61, w_hook_(pc)); return 0; }      /* 0: not ours, the microcode */
+static int w_lib(u32 cp) { switch (cp) { case 0x000: case 0x035: case 0x134: case 0x135: case 0x24f: case 0x262: case 0x264: case 0x267: case 0x27c:
+    case 0x283: case 0x284: case 0x2d4: case 0x2da: case 0x2e6: return 1; } return 0; }
+static int w_hook2(u32 pc);
+int w_hook(u32 pc) { return w_hook2(pc); }
+static int w_hook3(u32 pc);
+static int w_hook2(u32 pc) { return PMR(62, w_hook3(pc)); }
+static int w_hook3(u32 pc) {
+    static int on = -1; if (on < 0) on = !cfg("NOLIB");
+    u32 cp = ~0u; WP c_ = {vm, &v1, 0, 0, 0}; int r, li = 0;
+    static int lc_i = -2, lc_li = -1; static u32 lc_h;      /* the last image's library entry (-1: none): walking the table on every call is slow on the Vita */
+    if (cimg >= 0) { if (cimg != lc_i || img[cimg].h != lc_h) { lc_i = cimg; lc_h = img[cimg].h; lc_li = -1; for (int i = 0; i < (int)(sizeof lib_t / sizeof *lib_t); i++) if (lib_t[i].h == lc_h) { lc_li = i; break; } }
+        if (lc_li >= 0) { li = lc_li; c_.off = (u32)(s32)lib_t[li].d; c_.b = lib_t[li].b; cp = wp_canon(&c_, pc); } }
+    if (cp == ~0u) return w_hook_(pc);
+    if (!on) { for (int i = 0; i < 4; i++) if (lib_t[li].se[i] && lib_t[li].se[i] == pc) return w_hook_(pc); return 0; }      /* NOLIB: the library and the glue by microcode */
+    if (cp != 0x039) {
+        r = w_step(pc, cp, li);
+        if (!r && cp == 0x2c5) { wp_hdr(&c_, vtop); u32 t = v1.vi[15] & 0x7ff; r = w_step(t, wp_canon(&c_, t), li); }      /* 0 here: the microcode reads the header again */
+        if (r != 1) return r; }
+    for (;;) { v1.vi[1] = v1.vi[8] & 15; v1.vi[2] = WMU(v1.vi[1])[1] & 0xffff; u32 t = v1.vi[2] & 0x7ff;      /* 0x39 */
+        if ((r = w_step(t, wp_canon(&c_, t), li)) != 1) return r || cp == 0x039 ? r : 1; } }      /* declined: back to 0x39, whose hook hands it to the microcode */
+static int w_hook_(u32 pc) {
+    if (cimg >= 0) switch (img[cimg].h) { case 0x1e56d13e: return kpn_hook(pc); case 0x3f99ea14: return kpm_hook(pc);      /* host/kpn.h */
+        case 0xbf94238b: return kps_hook(pc, 0); case 0x72a7f8ed: return kps_hook(pc, 1); case 0x4a9d3dcb: return kps_hook(pc, 2); case 0x2a690015: return kps_hook(pc, 3); case 0xca421cac: return kps_hook(pc, 4); case 0x6f16c1b3: return kps_hook(pc, 5); }
     { int ci = k_img(); if (ci >= 0) return k_hook(pc, ci); u32 h = cimg >= 0 ? img[cimg].h : 0; if (h == 0x302e9340u || h == 0x229c5d3du || h == 0xfd0c0c3cu) return 0; }
     if (ws.on < 0) {
 #ifdef __vita__
@@ -844,6 +1107,24 @@ header:      /* as 0x35-0x38 leave it for the mode dispatch at 0x39 */
     memcpy(v1.f[16], WMQ(a), 16); memcpy(v1.f[17], WMQ(a + 1), 16); v1.vi[13] = (a + 2) & 0xffff; v1.vi[8] = WMU(a)[3] & 0xffff;
     return 1; }
 
+/* the world program (0a84753a, off 0) or the character program (05eb38d0, off 0x44: the same code, host/wpk.h) run in C from a run's entry:
+   wpk.h's modes + w_hook's strips, no microcode (WPKRUN.txt / WPKCHR.txt, test). Returns ~0 when the run ended (v1.tpc set), else the pc where
+   the generated code takes over (a mode wpk.h does not have, or strips w_hook leaves to the microcode) */
+static u32 wp_run(u32 pc, u32 off) {
+    WP c_ = {vm, &v1, xgkick, off}, *c = &c_;
+    for (;;) switch (pc >= 0xf0 ? pc + off : pc) {
+    case 0x000: wp_init(c); v1.tpc = 0x35; return ~0u;
+    case 0x035: wp_hdr(c, vtop); pc = 0x39; continue;
+    case 0x039: v1.vi[1] = v1.vi[8] & 15; v1.vi[2] = WMU(v1.vi[1])[1] & 0xffff; pc = v1.vi[2] & 0x7ff; continue;
+    case 0x03e: case 0x2c5: { int r = w_hook(pc); if (r == 1) { pc = 0x39; continue; } if (r == 2) { v1.tpc = 0x2c5 - off; return ~0u; }
+        if (pc == 0x03e) return pc; wp_hdr(c, vtop); pc = v1.vi[15] & 0x7ff; continue; }
+    case 0x134: case 0x135: case 0x24f: case 0x283: case 0x284: if (!wp_mode(c, pc)) return pc; pc = 0x2da - off; continue;
+    case 0x2da: if (!(pc = wp_2da(c))) { v1.tpc = 0x2c5 - off; return ~0u; } continue;
+    case 0x2e6: pc = wp_2e6(c); continue;
+    case 0x262: case 0x264: case 0x267: case 0x27c: if (!(pc = wp_262(c, pc))) { v1.tpc = 0x2c5 - off; return ~0u; } continue;
+    case 0x2d4: v1.vi[15] = 0x2d6 - off; wp_2b6(c); v1.tpc = 0x2d8 - off; return ~0u;
+    case 0x2d8: v1.tpc = 0x2d8 - off; return ~0u;
+    default: return pc; } }
 /* ---- Native rigid skinning (host/skin.h): the Vita unless NOSKIN.txt exists; the PC only with SNATIVE=1. ---- */
 static int s_on = -1;
 int s_hook(u32 pc) {

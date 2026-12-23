@@ -7,7 +7,7 @@
    sends the pool range with the live header and matrices, and leaves the VU state as the call did at conversion.
    Vertex cache slots stored by a cached call are kept as references (kron) and turned into kc_ entries only when something reads them.
    A call that does not come in as it did at conversion: unpack what was skipped and go on the normal way (the packet is converted again).
-   NOKM.txt (Vita) / KM unset (PC): the old way. ---- */
+   NOKM.txt (Vita) / KM unset (PC): off, every packet runs the normal way. ---- */
 static int km_on(void) { static int d = -1; if (d < 0) d =
 #ifdef __vita__
     !cfg("NOKM") && threaded;
@@ -151,8 +151,8 @@ static int km_call(u32 pc, u32 pb, u32 pr) {
     if (km.uc >= m->nc) goto miss; const KmCall *c = &m->call[km.uc];
     u32 a = pc == pr ? vtop : (v1.vi[13] - 2) & 0x3ff;
     if (c->r != gu.run - 1 || c->pc != pc || c->a != ((a - vtop) & 0x3ff)) goto miss;
-    if (pc == pr) ks.active = 0;
-    else { if (k_decl(k_ci)) goto miss;
+    if (pc == pr) { ks.active = 0; k_a1res(a, ks.mode, k_ci); }
+    else { if (k_decl(k_ci, pc == pb)) goto miss;
         w_flushbuf(); if (WMU(30)[3]) ks.n = 0; }
     if (ks.n != c->ksn0) { if (pc == pr) ks.active = 1; goto miss; }
     PMARK(46); vt_hk = 1;
@@ -168,7 +168,7 @@ static int km_call(u32 pc, u32 pb, u32 pr) {
             if (km.pl[km.npl - 1].m == m && km.pl[km.npl - 1].g == P->g) { km.pi1 = P->i1; continue; }
             if (G->mb && G->mb == km.pnm && km.npl < 16 && G->v0 + G->nv - km.pl[0].m->grp[km.pl[0].g].v0 <= 4096) { km.pl[km.npl].m = m; km.pl[km.npl++].g = P->g; km.pnm += G->nm; km.pi1 = P->i1; continue; } }
         km_flush(); km.pend = 1; km.pl[0].m = m; km.pl[0].g = P->g; km.npl = 1; km.pnm = G->mb + G->nm; km.pi0 = P->i0; km.pi1 = P->i1; km.ph = h; }
-    for (u32 t = c->t0; t < c->t1; t++) { const KmSt *T = &m->st[t]; u32 s = T->slot & 1023; km.kron[s] = 1; km.krm[s] = m; km.krp[s] = T; kc_gen[s] = 1; }
+    for (u32 t = c->t0; t < c->t1; t++) { const KmSt *T = &m->st[t]; u32 s = T->slot & 1023; k_a1st(T->slot); km.kron[s] = 1; km.krm[s] = m; km.krp[s] = T; kc_gen[s] = 1; }
     ks.n = c->en; km.ksl = c->en != 0; km.kslm = m; km.kslc = c;
     if (c->ret == 2) ks.active = 1, ks.mode = c->mode, ks.h800 = c->h800;
     WMU(28)[3] = WMU(29)[3] = 0; WMU(30)[3] = c->w30;
@@ -199,7 +199,7 @@ static int km_use(u32 addr, u32 n, int ci) {
     gs_pre = km_pre;
 #endif
     km.u = m; km.uc = 0; km.lz = 0; gu.run = 0;
-    for (u32 i = 0; i < m->ndp; i++) vif(M + addr + m->dp[i].o, m->dp[i].n);
+    if (!vpl_play(&m->vpl[KI], addr, (const u32 *)m->dp, m->ndp, 2)) for (u32 i = 0; i < m->ndp; i++) { PMARK(0); vif(M + addr + m->dp[i].o, m->dp[i].n); PEND(); }
     if (km.lz) { km.lz = 0; m->n = 0; km.nh = 0; }      /* went the normal way after all: converted again next time (n 0: never found) */
     else { if (km.uc != m->nc) km_fall++, m->n = 0, km.nh = 0; else km_push(m); km_hits++; }
     km.u = 0;

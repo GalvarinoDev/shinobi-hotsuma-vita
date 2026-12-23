@@ -1,7 +1,7 @@
 /* Hand-written NEON replacements for hot VU1 blocks, called from the generated code (tools/vurec.py HOOKS) on the Vita.
    Each one must leave exactly the state the generated block would: test/vuhook.sh runs dumped VU states both ways under qemu-arm.
    vr_hook = 0 turns them off (the generated code runs instead). */
-extern int vr_hook; extern u32 vr_hook_n, vr_hook_c;      /* vr_hook_n: vertices done by hand-written code */
+extern int vr_hook; extern u32 vr_hook_n, vr_hook_c;      /* vr_hook_n: vertices done by our own code */
 
 /* World program (image 0a84753a), block 0x50: one strip vertex (0x50-0x8a: STQ, RGBA, XYZF2 out, 3-vertex ring, next vertex's
    transform), looping through 0x8d-0x97 while the vertex needs no clipping (vi1 == 0), the output buffer has room (vi11 > vi12)
