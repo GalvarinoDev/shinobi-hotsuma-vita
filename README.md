@@ -74,28 +74,28 @@ The target is 60 FPS, the PS2 original's rate, on a stock Vita (444 MHz CPU, 3 c
 Anything below that is slowdown.
 
 These numbers come from a PCH-1100 (first model, OLED screen, 3G version) at 444 MHz, with no overclock or extra-memory plugins and
-16:9 on. The built-in test bot played each area once, for about two minutes. The average over all 28 areas is 59.0 FPS, up from 55.2
+16:9 on. The built-in test bot played each area once, for about two minutes. The average over all 28 areas is 59.1 FPS, up from 55.2
 in 0.0.1.
 
 | Level | Area 0 | Area 1 | Area 2 | Area 3 |
 |---|---|---|---|---|
-| 1 | 59.9 | 59.7 | 59.6 | 59.7 |
-| 2 | 58.2 | 55.4 | 57.9 | 59.1 |
-| 3 | 59.7 | 58.9 | 59.7 | 59.7 |
-| 4 | 59.1 | 57.1 | 60.0 | 60.0 |
-| 5 | 59.8 | 59.7 |  | 60.0 |
-| 6 | 60.0 | 59.8 |  | 58.1 |
-| 7 | 57.4 | 59.4 |  | 59.1 |
-| 8 | 59.7 |  | 59.9 | 56.6 |
+| 1 | 60.0 | 59.8 | 59.6 | 59.8 |
+| 2 | 58.0 | 56.0 | 57.8 | 59.1 |
+| 3 | 60.0 | 59.0 | 59.7 | 59.8 |
+| 4 | 59.2 | 57.3 | 60.0 | 60.0 |
+| 5 | 59.8 | 59.6 |  | 60.0 |
+| 6 | 60.0 | 59.8 |  | 58.6 |
+| 7 | 57.4 | 59.5 |  | 59.3 |
+| 8 | 60.0 |  | 60.0 | 56.7 |
 
-Levels 5, 6 and 7 have no area 2, and level 8 has no area 1.
+Levels 5, 6 and 7 have no area 2, and level 8 has no area 1. The test bot's own path search sometimes pauses the game, mostly in level 4
+area 2 and level 5 area 0 (about 0.15 s each time). The bot is not in the normal package.
 
 ## Known issues
 - Several areas run below 60 FPS, and level 2 area 1 is the slowest. Most of the lost time in the slowest ones is CPU work: turning the game's PS2 drawing lists into something the Vita can draw.
 - The picture can freeze for about half a second, once or twice an hour in long test runs. This version has a
   likely fix. It ran for an hour without a freeze, but that is too short to be sure.
 - Level 3 area 0 has some static in the sound, most likely because the mix gets too loud and clips.
-- Level 4 area 2 and level 5 area 0 stutter during play, with about 20 pauses of around 0.15 s each. I'm still looking into why.
 - Nobody has checked these by hand on the Vita yet: a full playthrough, every boss, saving progress after a level.
 
 ## Building from source
