@@ -4,6 +4,9 @@
 
 Version 0.0.2 (alpha).
 
+A port of the sequel, Nightshade, is still being made. It will be available at
+https://github.com/GalvarinoDev/nightshade-hibana-vita
+
 An unofficial fan port of Shinobi (PlayStation 2, 2002, USA version SLUS-20459) to the PlayStation Vita. It is not
 affiliated with or endorsed by SEGA or Overworks. There is no game code or game data in this repository. You build the port from
 your own disc dump, and it reads the game's files from that dump while it runs.
